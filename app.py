@@ -10,15 +10,13 @@ app = Flask(__name__)
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
 BASE_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
-
 NOBITEX_URL = "https://apiv2.nobitex.ir"
 
 
 def telegram(method, payload):
     if not BOT_TOKEN:
         logging.error("Telegram token is missing")
-        return
-
+        return False
     try:
         response = requests.post(
             f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
@@ -26,15 +24,18 @@ def telegram(method, payload):
             timeout=15
         )
         response.raise_for_status()
+        data = response.json()
+        if not data.get("ok"):
+            logging.error("Telegram API error: %s", data)
+            return False
+        return True
     except requests.RequestException as exc:
         logging.error("Telegram error: %s", exc)
+        return False
 
 
 def send_message(chat_id, text):
-    telegram("sendMessage", {
-        "chat_id": chat_id,
-        "text": text
-    })
+    telegram("sendMessage", {"chat_id": chat_id, "text": text})
 
 
 def get_market_prices():
@@ -47,7 +48,6 @@ def get_market_prices():
         timeout=15
     )
     response.raise_for_status()
-
     data = response.json()
 
     if data.get("status") != "ok":
@@ -89,34 +89,34 @@ def handle_message(message):
             "/status - وضعیت ربات\n"
             "/markets - قیمت ارزها\n"
             "/signals - وضعیت سیگنال‌ها\n"
-            "/risk - قوانین ایمنی"
+            "/risk - قوانین ایمنی\n"
+            "/settings - تنظیمات\n"
+            "/balance - وضعیت موجودی\n"
+            "/stop - توقف"
         )
 
     elif command == "/status":
         send_message(
             chat_id,
-            "وضعیت پنل: روشن ✅\n"
+            "وضعیت پنل: روشن\n"
             "اتصال قیمت نوبیتکس: آماده آزمایش\n"
-            "معاملات واقعی: خاموش 🔒"
+            "معاملات واقعی: خاموش"
         )
 
     elif command == "/markets":
         try:
             prices = get_market_prices()
-
             if not prices:
                 send_message(chat_id, "قیمت‌ها دریافت نشدند.")
                 return
 
             lines = ["قیمت‌های نوبیتکس:\n"]
-
             for name, price in prices.items():
                 lines.append(
                     f"{name}\n"
                     f"ریال: {price['rial']:,.0f}\n"
                     f"تومان: {price['toman']:,.0f}\n"
                 )
-
             send_message(chat_id, "\n".join(lines))
 
         except (requests.RequestException, ValueError, KeyError) as exc:
@@ -138,8 +138,30 @@ def handle_message(message):
             chat_id,
             "قوانین ایمنی:\n"
             "معاملات واقعی خاموش هستند.\n"
-            "هیچ سفارش خرید یا فروشی ثبت نمی‌شود.\n"
-            "ابتدا باید سیستم آزمایش شود."
+            "هیچ سفارش خرید یا فروشی ثبت نمی‌شود."
+        )
+
+    elif command == "/settings":
+        send_message(
+            chat_id,
+            "تنظیمات ربات:\n"
+            "حالت فعلی: فقط نمایش اطلاعات\n"
+            "معاملات واقعی: خاموش\n"
+            "تغییر تنظیمات معامله فعلاً غیرفعال است."
+        )
+
+    elif command == "/balance":
+        send_message(
+            chat_id,
+            "برای نمایش موجودی، اتصال امن API فقط‌خواندنی نوبیتکس لازم است.\n"
+            "فعلاً اطلاعات حساب دریافت نمی‌شود."
+        )
+
+    elif command == "/stop":
+        send_message(
+            chat_id,
+            "توقف تأیید شد.\n"
+            "معاملات واقعی خاموش هستند و هیچ سفارشی ثبت نمی‌شود."
         )
 
     else:
@@ -198,34 +220,12 @@ def setup_webhook():
             },
             timeout=20
         )
-
         data = response.json()
         return jsonify(data), (200 if data.get("ok") else 502)
 
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        logging.error("Webhook setup error: %s", exc)
         return jsonify({
             "ok": False,
             "error": "Telegram connection failed"
         }), 502
-    elif command == "/settings":
-        send_message(
-            chat_id,
-            "تنظیمات ربات:\n"
-            "حالت فعلی: فقط نمایش اطلاعات\n"
-            "معاملات واقعی: خاموش 🔒\n"
-            "تغییر تنظیمات معامله فعلاً غیرفعال است."
-        )
-
-    elif command == "/balance":
-        send_message(
-            chat_id,
-            "برای نمایش موجودی، اتصال امن API فقط‌خواندنی نوبیتکس لازم است.\n"
-            "فعلاً هیچ اطلاعات حسابی دریافت نمی‌شود."
-        )
-
-    elif command == "/stop":
-        send_message(
-            chat_id,
-            "توقف تأیید شد.\n"
-            "معاملات واقعی از ابتدا خاموش هستند و هیچ سفارشی ثبت نمی‌شود. 🔒"
-        )
