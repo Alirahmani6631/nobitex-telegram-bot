@@ -208,3 +208,4 @@ def setup_webhook():
             "error": "Telegram connection failed"
         }), 502
     
+# New commands will be added here
