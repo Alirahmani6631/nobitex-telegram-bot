@@ -207,5 +207,25 @@ def setup_webhook():
             "ok": False,
             "error": "Telegram connection failed"
         }), 502
-    
-# New commands will be added here
+    elif command == "/settings":
+        send_message(
+            chat_id,
+            "تنظیمات ربات:\n"
+            "حالت فعلی: فقط نمایش اطلاعات\n"
+            "معاملات واقعی: خاموش 🔒\n"
+            "تغییر تنظیمات معامله فعلاً غیرفعال است."
+        )
+
+    elif command == "/balance":
+        send_message(
+            chat_id,
+            "برای نمایش موجودی، اتصال امن API فقط‌خواندنی نوبیتکس لازم است.\n"
+            "فعلاً هیچ اطلاعات حسابی دریافت نمی‌شود."
+        )
+
+    elif command == "/stop":
+        send_message(
+            chat_id,
+            "توقف تأیید شد.\n"
+            "معاملات واقعی از ابتدا خاموش هستند و هیچ سفارشی ثبت نمی‌شود. 🔒"
+        )
