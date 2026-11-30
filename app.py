@@ -4,7 +4,6 @@ import time
 import logging
 import threading
 import requests
-from datetime import datetime
 
 from flask import Flask, jsonify
 
@@ -17,6 +16,8 @@ BALE_URL = "https://tapi.bale.ai/bot"
 
 CAPITAL_USD = 100
 RISK_PERCENT = 2
+WATCH_CHAT_ID = None
+LAST_AUTO_SIGNAL = {}
 offset = 0
 
 session = requests.Session()
@@ -29,24 +30,55 @@ COINS = {
 }
 
 
+def normalize(text):
+    text = text.lower().strip()
+    text = text.replace("ي", "ی")
+    text = text.replace("ك", "ک")
+    text = text.replace("\u200c", " ")
+    text = text.replace("‌", " ")
+    text = text.replace("،", " ")
+    text = text.replace(",", " ")
+    text = text.replace(".", " ")
+    return " ".join(text.split())
+
+
 def fa_number(value):
     return str(value).translate(
-        str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+        str.maketrans(
+            "0123456789",
+            "۰۱۲۳۴۵۶۷۸۹"
+        )
     )
 
 
 def fmt(value):
     try:
-        return fa_number(f"{float(value):,.4f}".rstrip("0").rstrip("."))
+        number = f"{float(value):,.4f}"
+        number = number.rstrip("0").rstrip(".")
+        return fa_number(number)
     except (ValueError, TypeError):
-        return str(value)
+        return "نامشخص"
 
 
 def bale_call(method, data=None):
+    if not BALE_TOKEN:
+        raise RuntimeError("BALE_BOT_TOKEN is missing")
+
     url = f"{BALE_URL}{BALE_TOKEN}/{method}"
-    response = session.post(url, json=data or {}, timeout=35)
+
+    response = session.post(
+        url,
+        json=data or {},
+        timeout=35
+    )
     response.raise_for_status()
-    return response.json()
+
+    result = response.json()
+
+    if not result.get("ok"):
+        raise RuntimeError(str(result))
+
+    return result
 
 
 def send_message(chat_id, text):
@@ -60,15 +92,17 @@ def get_price(currency):
     response = session.get(
         f"{NOBITEX_URL}/market/stats",
         params={
-            "srcCurrency": currency.lower(),
+            "srcCurrency": currency,
             "dstCurrency": "usdt"
         },
         timeout=20
     )
+
     response.raise_for_status()
     data = response.json()
 
-    key = f"{currency.lower()}-usdt"
+    key = f"{currency}-usdt"
+
     return data.get("stats", {}).get(key)
 
 
@@ -85,21 +119,33 @@ def get_candles(currency, resolution):
         },
         timeout=25
     )
+
     response.raise_for_status()
     data = response.json()
 
     if data.get("s") != "ok":
         return None
 
+    closes = data.get("c", [])
+    highs = data.get("h", [])
+    lows = data.get("l", [])
+
+    if not closes or len(closes) != len(highs):
+        return None
+
+    if len(closes) != len(lows):
+        return None
+
     candles = []
-    for i in range(len(data.get("c", []))):
+
+    for i in range(len(closes)):
         candles.append({
-            "close": float(data["c"][i]),
-            "high": float(data["h"][i]),
-            "low": float(data["l"][i])
+            "close": float(closes[i]),
+            "high": float(highs[i]),
+            "low": float(lows[i])
         })
 
-    # حذف کندل احتمالا ناتمام
+    # حذف آخرین کندل برای کاهش خطای کندل ناتمام
     if len(candles) > 1:
         candles = candles[:-1]
 
@@ -114,8 +160,9 @@ def ema(values, period):
     multiplier = 2 / (period + 1)
 
     for value in values[period:]:
-        result = (value * multiplier) + (
-            result * (1 - multiplier)
+        result = (
+            value * multiplier
+            + result * (1 - multiplier)
         )
 
     return result
@@ -140,6 +187,7 @@ def rsi(values, period=14):
         return 100
 
     rs = avg_gain / avg_loss
+
     return 100 - (100 / (1 + rs))
 
 
@@ -158,6 +206,7 @@ def atr(candles, period=14):
             abs(current["high"] - previous["close"]),
             abs(current["low"] - previous["close"])
         )
+
         ranges.append(tr)
 
     return sum(ranges[-period:]) / period
@@ -176,7 +225,10 @@ def analyze_timeframe(currency, resolution):
     current_rsi = rsi(closes)
     current_atr = atr(candles)
 
-    if None in (fast, slow, current_rsi, current_atr):
+    if any(
+        x is None
+        for x in [fast, slow, current_rsi, current_atr]
+    ):
         return None
 
     direction = "خنثی"
@@ -209,34 +261,47 @@ def make_signal(currency):
     for name, resolution in timeframes.items():
         try:
             results[name] = analyze_timeframe(
-                currency, resolution
+                currency,
+                resolution
             )
         except Exception:
-            logging.exception("Candle analysis failed")
+            logging.exception(
+                "Analysis failed: %s",
+                name
+            )
+            results[name] = None
 
-    if any(value is None for value in results.values()):
+    if any(x is None for x in results.values()):
         return (
-            "اطلاعات کندل کافی دریافت نشد.\n"
-            "لطفاً کمی بعد دوباره امتحان کن."
+            "⚠️ اطلاعات کافی از کندل‌های بازار دریافت نشد.\n"
+            "ممکن است بازار این ارز در نوبیتکس موجود نباشد.\n"
+            "لطفاً بعداً دوباره امتحان کن."
         )
 
     directions = [
-        item["direction"] for item in results.values()
+        item["direction"]
+        for item in results.values()
     ]
 
     bullish = directions.count("صعودی")
     bearish = directions.count("نزولی")
 
-    if bullish >= 2 and results["۴ ساعت"]["direction"] == "صعودی":
+    if (
+        bullish >= 2
+        and results["۴ ساعت"]["direction"] == "صعودی"
+    ):
         direction = "لانگ (خرید)"
 
-    elif bearish >= 2 and results["۴ ساعت"]["direction"] == "نزولی":
+    elif (
+        bearish >= 2
+        and results["۴ ساعت"]["direction"] == "نزولی"
+    ):
         direction = "شورت (فروش)"
 
     else:
         return (
             "⚠️ فعلاً سیگنال معتبر نداریم.\n\n"
-            "سه تایم‌فریم هم‌جهت نیستند.\n"
+            "سه تایم‌فریم هماهنگی کافی ندارند.\n"
             "بهتر است منتظر بمانیم."
         )
 
@@ -251,111 +316,250 @@ def make_signal(currency):
 
     if direction.startswith("لانگ"):
         stop = entry - distance
-        target = entry + (distance * 2)
+        target = entry + distance * 2
     else:
         stop = entry + distance
-        target = entry - (distance * 2)
+        target = entry - distance * 2
 
-    return (
-        f"📊 تحلیل {currency.upper()}/USDT\n\n"
-        f"جهت احتمالی: {direction}\n"
-        f"قیمت ورود مرجع: {fmt(entry)}\n"
-        f"حد ضرر پیشنهادی: {fmt(stop)}\n"
-        f"حد سود پیشنهادی: {fmt(target)}\n"
-        f"نسبت سود به ضرر: ۲ به ۱\n"
-        f"سرمایه مبنا: {fmt(CAPITAL_USD)} دلار\n"
-        f"ریسک فرضی هر معامله: {fmt(risk_usd)} دلار\n\n"
-        "وضعیت تایم‌فریم‌ها:\n"
-        + "\n".join(
-            f"{name}: {item['direction']} | RSI: {fmt(item['rsi'])}"
-            for name, item in results.items()
+    report = [
+        f"📊 تحلیل {currency.upper()}/USDT",
+        "",
+        f"جهت احتمالی: {direction}",
+        f"قیمت ورود مرجع: {fmt(entry)}",
+        f"حد ضرر پیشنهادی: {fmt(stop)}",
+        f"حد سود پیشنهادی: {fmt(target)}",
+        "نسبت سود به ضرر: ۲ به ۱",
+        f"سرمایه مبنا: {fmt(CAPITAL_USD)} دلار",
+        f"ریسک فرضی: {fmt(risk_usd)} دلار",
+        "",
+        "وضعیت تایم‌فریم‌ها:"
+    ]
+
+    for name, item in results.items():
+        report.append(
+            f"{name}: {item['direction']} | "
+            f"RSI: {fmt(item['rsi'])}"
         )
-        + "\n\n⚠️ این تحلیل تضمین سود نیست."
-        "\nقیمت ورود، قیمت مرجع زمان تحلیل است."
-        "\nمعامله واقعی انجام نشده است."
-    )
+
+    report.extend([
+        "",
+        "⚠️ تحلیل تضمین سود نیست.",
+        "معامله واقعی انجام نشده است.",
+        "قیمت ورود، قیمت مرجع زمان تحلیل است."
+    ])
+
+    return "\n".join(report)
+
+
+def find_currency(text):
+    aliases = {
+        "btc": "btc",
+        "bitcoin": "btc",
+        "بیت کوین": "btc",
+        "بیت کویین": "btc",
+        "بیتکوین": "btc",
+        "بیت کویین": "btc",
+        "بیت": "btc",
+
+        "eth": "eth",
+        "ethereum": "eth",
+        "اتریوم": "eth",
+
+        "dexe": "dexe",
+        "دکسی": "dexe",
+        "دکس": "dexe"
+    }
+
+    text = normalize(text)
+
+    if text in aliases:
+        return aliases[text]
+
+    words = text.split()
+
+    for phrase, currency in aliases.items():
+        if phrase in words:
+            return currency
+
+    return None
 
 
 def handle_message(message):
+    global WATCH_CHAT_ID
+
     chat_id = message["chat"]["id"]
-    text = message.get("text", "").strip().lower()
+    WATCH_CHAT_ID = chat_id
 
-    text = text.replace("،", " ")
-    parts = text.split()
+    raw_text = message.get("text", "")
+    text = normalize(raw_text)
 
-    if not parts:
+    if not text:
         return
 
+    parts = text.split()
     command = parts[0].split("@")[0]
 
+    # شروع ربات
     if command in ["/start", "شروع"]:
         send_message(
             chat_id,
             "سلام! 👋 به ربات هوشمند نوبیتکس خوش آمدی.\n\n"
-            "دستورات:\n"
-            "/price btc - قیمت بیت‌کوین\n"
-            "/price eth - قیمت اتریوم\n"
-            "/price dexe - قیمت دکسی\n"
-            "/signal dexe - تحلیل سه تایم‌فریم\n"
-            "/help - راهنما\n\n"
-            "همچنین می‌توانی بنویسی:\n"
-            "قیمت btc\n"
-            "سیگنال dexe"
+            "📌 دستورات فارسی:\n\n"
+            "قیمت بیت کوین\n"
+            "قیمت اتریوم\n"
+            "قیمت دکسی\n\n"
+            "سیگنال بیت کوین\n"
+            "سیگنال اتریوم\n"
+            "سیگنال دکسی\n\n"
+            "📌 دستورات انگلیسی:\n"
+            "/price btc\n"
+            "/price eth\n"
+            "/price dexe\n"
+            "/signal btc\n"
+            "/signal eth\n"
+            "/signal dexe\n\n"
+            "برای راهنما بنویس: راهنما"
         )
+        return
 
-    elif command in ["/help", "راهنما"]:
+    if command in ["/help", "راهنما"]:
         send_message(
             chat_id,
             "📌 راهنمای ربات\n\n"
-            "قیمت btc\n"
-            "قیمت eth\n"
-            "قیمت dexe\n\n"
-            "سیگنال dexe\n"
-            "سیگنال btc\n\n"
-            "تحلیل بر اساس ۱۵ دقیقه، ۱ ساعت و ۴ ساعت است."
+            "قیمت بیت کوین\n"
+            "قیمت اتریوم\n"
+            "قیمت دکسی\n\n"
+            "سیگنال بیت کوین\n"
+            "سیگنال اتریوم\n"
+            "سیگنال دکسی\n\n"
+            "همچنین دستورهای انگلیسی /price و /signal فعال هستند."
         )
+        return
 
-    elif command in ["/price", "قیمت"]:
-        currency = parts[1] if len(parts) > 1 else "btc"
+    # تشخیص نوع درخواست
+    if command == "/price":
+        action = "price"
+        currency_text = " ".join(parts[1:])
 
-        if currency not in COINS:
-            send_message(chat_id, "ارز موردنظر پشتیبانی نمی‌شود.")
-            return
+    elif command == "/signal":
+        action = "signal"
+        currency_text = " ".join(parts[1:])
 
-        stats = get_price(currency)
+    elif parts[0] == "قیمت":
+        action = "price"
+        currency_text = " ".join(parts[1:])
 
-        if not stats:
-            send_message(chat_id, "اطلاعات قیمت پیدا نشد.")
-            return
-
-        send_message(
-            chat_id,
-            f"📊 قیمت {COINS[currency]}\n\n"
-            f"💰 آخرین قیمت: {fmt(stats.get('latest'))} تتر\n"
-            f"📈 تغییر روزانه: {fmt(stats.get('dayChange'))} درصد\n"
-            f"🔺 بالاترین قیمت: {fmt(stats.get('dayHigh'))}\n"
-            f"🔻 پایین‌ترین قیمت: {fmt(stats.get('dayLow'))}\n\n"
-            "منبع: نوبیتکس"
-        )
-
-    elif command in ["/signal", "سیگنال"]:
-        currency = parts[1] if len(parts) > 1 else "dexe"
-
-        if currency not in COINS:
-            send_message(chat_id, "ارز موردنظر پشتیبانی نمی‌شود.")
-            return
-
-        send_message(chat_id, "در حال بررسی سه تایم‌فریم... ⏳")
-
-        result = make_signal(currency)
-        send_message(chat_id, result)
+    elif parts[0] == "سیگنال":
+        action = "signal"
+        currency_text = " ".join(parts[1:])
 
     else:
         send_message(
             chat_id,
             "دستور را متوجه نشدم.\n"
-            "برای راهنما /help را بفرست."
+            "مثلاً بنویس: قیمت بیت کوین\n"
+            "یا: سیگنال دکسی"
         )
+        return
+
+    currency = find_currency(currency_text)
+
+    if not currency:
+        send_message(
+            chat_id,
+            "نام ارز را درست وارد کن.\n"
+            "بیت کوین، اتریوم یا دکسی"
+        )
+        return
+
+    # دریافت قیمت
+    if action == "price":
+        try:
+            stats = get_price(currency)
+
+            if not stats:
+                send_message(
+                    chat_id,
+                    "قیمت این ارز در نوبیتکس پیدا نشد."
+                )
+                return
+
+            send_message(
+                chat_id,
+                f"📊 قیمت {COINS[currency]}\n\n"
+                f"💰 آخرین قیمت: {fmt(stats.get('latest'))} تتر\n"
+                f"📈 تغییر روزانه: {fmt(stats.get('dayChange'))} درصد\n"
+                f"🔺 بالاترین قیمت: {fmt(stats.get('dayHigh'))}\n"
+                f"🔻 پایین‌ترین قیمت: {fmt(stats.get('dayLow'))}\n\n"
+                "منبع: نوبیتکس"
+            )
+
+        except Exception:
+            logging.exception("Price request failed")
+            send_message(
+                chat_id,
+                "خطا در دریافت قیمت. دوباره تلاش کن."
+            )
+
+    # تحلیل بازار
+    elif action == "signal":
+        send_message(
+            chat_id,
+            "در حال بررسی بازار و سه تایم‌فریم... ⏳"
+        )
+
+        try:
+            result = make_signal(currency)
+            send_message(chat_id, result)
+
+        except Exception:
+            logging.exception("Signal request failed")
+            send_message(
+                chat_id,
+                "خطا در تحلیل بازار. کمی بعد دوباره امتحان کن."
+            )
+
+
+def auto_monitor():
+    global WATCH_CHAT_ID
+
+    while True:
+        time.sleep(900)
+
+        chat_id = WATCH_CHAT_ID
+
+        if not chat_id:
+            continue
+
+        for currency in ["btc", "eth", "dexe"]:
+            try:
+                result = make_signal(currency)
+
+                if "جهت احتمالی: لانگ" in result:
+                    direction = "LONG"
+
+                elif "جهت احتمالی: شورت" in result:
+                    direction = "SHORT"
+
+                else:
+                    LAST_AUTO_SIGNAL.pop(currency, None)
+                    continue
+
+                if LAST_AUTO_SIGNAL.get(currency) == direction:
+                    continue
+
+                send_message(
+                    chat_id,
+                    "🔔 سیگنال جدید بازار\n\n" + result
+                )
+
+                LAST_AUTO_SIGNAL[currency] = direction
+
+            except Exception:
+                logging.exception(
+                    "Automatic monitoring failed: %s",
+                    currency
+                )
 
 
 def polling():
@@ -363,37 +567,37 @@ def polling():
 
     while True:
         try:
-            if not BALE_TOKEN:
-                logging.error("BALE_BOT_TOKEN is missing")
-                time.sleep(10)
-                continue
-
-            data = bale_call("getUpdates", {
-                "offset": offset,
-                "timeout": 25
-            })
-
-            if not data.get("ok"):
-                logging.error("Bale API error: %s", data)
-                time.sleep(5)
-                continue
+            data = bale_call(
+                "getUpdates",
+                {
+                    "offset": offset,
+                    "timeout": 25
+                }
+            )
 
             for update in data.get("result", []):
                 offset = update["update_id"] + 1
+
                 message = update.get("message")
 
                 if message and message.get("text"):
                     try:
                         handle_message(message)
+
                     except Exception:
-                        logging.exception("Message handling failed")
+                        logging.exception(
+                            "Message handling failed"
+                        )
+
                         try:
                             send_message(
                                 message["chat"]["id"],
-                                "خطا در پردازش درخواست. کمی بعد دوباره امتحان کن."
+                                "خطا در اجرای درخواست. دوباره تلاش کن."
                             )
                         except Exception:
-                            logging.exception("Error reply failed")
+                            logging.exception(
+                                "Error reply failed"
+                            )
 
         except Exception:
             logging.exception("Bale polling error")
@@ -411,13 +615,25 @@ def home():
 
 @app.route("/health")
 def health():
-    return jsonify({"ok": True})
+    return jsonify({
+        "ok": True
+    })
 
 
 if BALE_TOKEN:
-    thread = threading.Thread(target=polling, daemon=True)
-    thread.start()
+    threading.Thread(
+        target=polling,
+        daemon=True
+    ).start()
+
+    threading.Thread(
+        target=auto_monitor,
+        daemon=True
+    ).start()
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8000)
+    app.run(
+        host="0.0.0.0",
+        port=8000
+    )
