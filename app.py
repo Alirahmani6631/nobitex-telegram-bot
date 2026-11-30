@@ -10,51 +10,104 @@ from flask import Flask, jsonify
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
 
+# =========================
+# تنظیمات اصلی
+# =========================
+
 BALE_TOKEN = os.getenv("BALE_BOT_TOKEN")
 NOBITEX_URL = "https://apiv2.nobitex.ir"
 BALE_URL = "https://tapi.bale.ai/bot"
 
+NEWS_KEY = os.getenv("CRYPTOPANIC_API_KEY")
+NEWS_PLAN = os.getenv("CRYPTOPANIC_PLAN", "developer")
+
+AI_KEY = os.getenv("OPENROUTER_API_KEY")
+AI_MODEL_1 = os.getenv(
+    "OPENROUTER_MODEL_1",
+    "openai/gpt-4o-mini"
+)
+AI_MODEL_2 = os.getenv(
+    "OPENROUTER_MODEL_2",
+    "anthropic/claude-3.5-haiku"
+)
+
+WHALE_KEY = os.getenv("WHALE_ALERT_API_KEY")
+
 CAPITAL_USD = 100
-RISK_PERCENT = 2
+RISK_PERCENT = 1
 WATCH_CHAT_ID = None
 LAST_AUTO_SIGNAL = {}
 offset = 0
 
 session = requests.Session()
-session.headers.update({"User-Agent": "NobitexBaleBot/2.0"})
+session.headers.update({
+    "User-Agent": "Nobitex-Bale-Research-Bot/3.0"
+})
 
 COINS = {
-    "dexe": "دکسی",
-    "btc": "بیت‌کوین",
+    "btc": "بیت کوین",
     "eth": "اتریوم",
+    "dexe": "دکسی",
     "dogs": "داگز",
-    "ton": "تون‌کوین",
-    "not": "نات‌کوین",
-    "bnb": "بایننس‌کوین",
-    "doge": "دوج‌کوین",
+    "ton": "تون",
+    "not": "نات کوین",
+    "bnb": "بی ان بی",
+    "doge": "دوج کوین",
     "usdt": "تتر",
     "hmstr": "همستر",
     "gram": "گرام",
     "xaut": "تترگلد",
+    "sol": "سولانا",
+    "xrp": "ریپل",
+    "trx": "ترون",
+    "ada": "کاردانو",
+    "ltc": "لایت کوین",
+    "avax": "آوالانچ",
     "gold": "طلا",
     "oil": "نفت"
 }
 
 SIGNAL_COINS = [
-    "dexe", "btc", "eth", "dogs",
-    "ton", "not", "bnb", "doge"
+    "btc", "eth", "dexe", "dogs", "ton",
+    "not", "bnb", "doge", "sol", "xrp",
+    "trx", "ada", "ltc", "avax"
 ]
+
+ALIASES = {
+    "بیت کوین": "btc", "بیتکوین": "btc",
+    "bitcoin": "btc", "btc": "btc",
+    "اتریوم": "eth", "ethereum": "eth", "eth": "eth",
+    "دکسی": "dexe", "دکس": "dexe", "dexe": "dexe",
+    "داگز": "dogs", "dogs": "dogs",
+    "تون": "ton", "تون کوین": "ton", "ton": "ton",
+    "نات": "not", "نات کوین": "not", "not": "not",
+    "بی ان بی": "bnb", "بایننس": "bnb", "bnb": "bnb",
+    "دوج": "doge", "دوج کوین": "doge", "doge": "doge",
+    "تتر": "usdt", "دلار": "usdt", "usdt": "usdt",
+    "همستر": "hmstr", "hmstr": "hmstr",
+    "گرام": "gram", "gram": "gram",
+    "تترگلد": "xaut", "تتر گلد": "xaut", "xaut": "xaut",
+    "طلا": "gold", "gold": "gold",
+    "نفت": "oil", "oil": "oil",
+    "سولانا": "sol", "sol": "sol",
+    "ریپل": "xrp", "xrp": "xrp",
+    "ترون": "trx", "trx": "trx",
+    "کاردانو": "ada", "ada": "ada",
+    "لایت کوین": "ltc", "ltc": "ltc",
+    "آوالانچ": "avax", "avax": "avax"
+}
 
 KEYBOARD = {
     "keyboard": [
-        [{"text": "دکسی"}, {"text": "بیت کوین"}],
-        [{"text": "اتریوم"}, {"text": "داگز"}],
+        [{"text": "بیت کوین"}, {"text": "اتریوم"}],
+        [{"text": "دکسی"}, {"text": "داگز"}],
         [{"text": "تون"}, {"text": "نات کوین"}],
         [{"text": "بی ان بی"}, {"text": "دوج"}],
-        [{"text": "تتر"}, {"text": "دلار"}],
+        [{"text": "تتر"}, {"text": "سولانا"}],
+        [{"text": "ریپل"}, {"text": "ترون"}],
         [{"text": "همستر"}, {"text": "گرام"}],
-        [{"text": "طلا"}, {"text": "نفت"}],
-        [{"text": "تترگلد"}, {"text": "نمایش همه قیمت‌ها"}],
+        [{"text": "تترگلد"}, {"text": "طلا"}],
+        [{"text": "نفت"}, {"text": "نمایش همه قیمت‌ها"}],
         [{"text": "راهنما"}]
     ],
     "resize_keyboard": True,
@@ -62,14 +115,15 @@ KEYBOARD = {
 }
 
 
+# =========================
+# ابزارهای عمومی
+# =========================
+
 def normalize(value):
     value = str(value).lower().strip()
     value = value.replace("ي", "ی").replace("ك", "ک")
     value = value.replace("‌", " ").replace("\u200c", " ")
-    value = value.replace("ـ", "")
-    value = value.replace("،", " ").replace(",", " ")
-    value = value.replace(".", " ")
-    value = value.replace("/", " ")
+    value = value.replace("/", " ").replace(".", " ")
     return " ".join(value.split())
 
 
@@ -84,8 +138,16 @@ def fmt(value, digits=4):
         number = f"{float(value):,.{digits}f}"
         number = number.rstrip("0").rstrip(".")
         return fa_number(number)
-    except (ValueError, TypeError):
+    except Exception:
         return "نامشخص"
+
+
+def safe_get(url, params=None, timeout=20):
+    response = session.get(
+        url, params=params, timeout=timeout
+    )
+    response.raise_for_status()
+    return response.json()
 
 
 def bale_call(method, data=None):
@@ -93,7 +155,9 @@ def bale_call(method, data=None):
         raise RuntimeError("BALE_BOT_TOKEN تنظیم نشده است")
 
     url = f"{BALE_URL}{BALE_TOKEN}/{method}"
-    response = session.post(url, json=data or {}, timeout=35)
+    response = session.post(
+        url, json=data or {}, timeout=35
+    )
     response.raise_for_status()
     result = response.json()
 
@@ -103,10 +167,10 @@ def bale_call(method, data=None):
     return result
 
 
-def send_message(chat_id, text, keyboard=True):
+def send_message(chat_id, message, keyboard=True):
     data = {
         "chat_id": chat_id,
-        "text": text
+        "text": message
     }
 
     if keyboard:
@@ -115,50 +179,36 @@ def send_message(chat_id, text, keyboard=True):
     return bale_call("sendMessage", data)
 
 
+# =========================
+# قیمت نوبیتکس
+# =========================
+
 def get_stats(currency, destination="usdt"):
-    response = session.get(
+    data = safe_get(
         f"{NOBITEX_URL}/market/stats",
-        params={
+        {
             "srcCurrency": currency,
             "dstCurrency": destination
-        },
-        timeout=20
+        }
     )
-    response.raise_for_status()
-    data = response.json()
+
     stats = data.get("stats", {})
-
-    key = f"{currency}-{destination}"
-    result = stats.get(key)
-
-    if result:
-        return result
-
-    for item in stats.values():
-        if isinstance(item, dict) and item.get("latest") is not None:
-            return item
-
-    return None
+    return stats.get(f"{currency}-{destination}")
 
 
 def get_usdt_toman():
     try:
         stats = get_stats("usdt", "rls")
         if stats and stats.get("latest"):
-            # قیمت بازار ریالی است؛ تبدیل ریال به تومان
             return float(stats["latest"]) / 10
     except Exception:
-        logging.exception("USDT conversion price failed")
-
+        logging.exception("USDT price error")
     return None
 
 
 def get_price(currency):
     if currency == "usdt":
-        return {
-            "usd": 1.0,
-            "change": None
-        }
+        return {"usd": 1.0, "change": None}
 
     stats = get_stats(currency, "usdt")
 
@@ -176,92 +226,84 @@ def price_report(currency):
 
     if currency in ("gold", "oil"):
         return (
-            f"📊 {name}\n\n"
-            "قیمت زنده این دارایی از منبع معتبر در دسترس نیست.\n"
-            "برای جلوگیری از نمایش قیمت اشتباه، عددی نمایش نمی‌دهیم."
+            f"📊 {name}\n"
+            "قیمت معتبر این دارایی از بازار نوبیتکس دریافت نشد."
         )
 
     try:
         result = get_price(currency)
 
         if not result:
-            return (
-                f"📊 {name}\n\n"
-                "قیمت این دارایی در بازار قابل‌دریافت نوبیتکس پیدا نشد."
-            )
+            return f"قیمت {name} در بازار قابل دریافت پیدا نشد."
 
         usd = result["usd"]
-        usdt_toman = get_usdt_toman()
+        toman_rate = get_usdt_toman()
 
         lines = [
             f"📊 قیمت {name}",
-            "",
-            f"💵 قیمت دلاری: {fmt(usd, 8)} دلار"
+            f"💵 دلار: {fmt(usd, 8)}"
         ]
 
-        if usdt_toman:
-            toman = usd * usdt_toman
-            lines.append(f"💰 قیمت تومانی: {fmt(toman, 0)} تومان")
+        if toman_rate:
+            lines.append(
+                f"💰 تومان: {fmt(usd * toman_rate, 0)}"
+            )
         else:
-            lines.append("💰 قیمت تومانی: نرخ تبدیل تتر در دسترس نیست.")
+            lines.append("نرخ تبدیل تتر به تومان در دسترس نیست.")
 
         if result.get("change") is not None:
             lines.append(
-                f"📈 تغییر ۲۴ ساعته: {fmt(result['change'], 2)} درصد"
+                f"تغییر ۲۴ ساعته: {fmt(result['change'], 2)} درصد"
             )
 
-        lines.extend([
-            "",
-            "منبع قیمت: بازار نوبیتکس",
-            "قیمت‌ها هنگام درخواست دریافت شده‌اند."
-        ])
-
+        lines.append("منبع: نوبیتکس")
         return "\n".join(lines)
 
     except Exception:
-        logging.exception("Price request failed: %s", currency)
-        return (
-            f"دریافت قیمت {name} با خطا روبه‌رو شد.\n"
-            "لطفاً کمی بعد دوباره امتحان کن."
-        )
+        logging.exception("Price error")
+        return "خطا در دریافت قیمت؛ کمی بعد دوباره امتحان کن."
 
+
+# =========================
+# کندل و اندیکاتورها
+# =========================
 
 def get_candles(currency, resolution):
     symbol = currency.upper() + "USDT"
 
-    response = session.get(
+    data = safe_get(
         f"{NOBITEX_URL}/market/udf/history",
-        params={
+        {
             "symbol": symbol,
             "resolution": str(resolution),
-            "countback": 100,
+            "countback": 150,
             "to": int(time.time())
-        },
-        timeout=25
+        }
     )
-
-    response.raise_for_status()
-    data = response.json()
 
     if data.get("s") != "ok":
         return None
 
-    closes = data.get("c", [])
-    highs = data.get("h", [])
-    lows = data.get("l", [])
+    required = ["o", "h", "l", "c", "v"]
 
-    if not closes or len(closes) != len(highs) or len(closes) != len(lows):
+    if any(key not in data for key in required):
+        return None
+
+    if not data["c"]:
         return None
 
     candles = []
 
-    for i in range(len(closes)):
+    for i in range(len(data["c"])):
         candles.append({
-            "close": float(closes[i]),
-            "high": float(highs[i]),
-            "low": float(lows[i])
+            "open": float(data["o"][i]),
+            "high": float(data["h"][i]),
+            "low": float(data["l"][i]),
+            "close": float(data["c"][i]),
+            "volume": float(data["v"][i])
         })
 
+    # حذف کندل در حال تشکیل
     if len(candles) > 1:
         candles = candles[:-1]
 
@@ -303,6 +345,19 @@ def rsi(values, period=14):
     return 100 - (100 / (1 + rs))
 
 
+def macd(values):
+    if len(values) < 35:
+        return None
+
+    fast = ema(values, 12)
+    slow = ema(values, 26)
+
+    if fast is None or slow is None:
+        return None
+
+    return fast - slow
+
+
 def atr(candles, period=14):
     if len(candles) < period + 1:
         return None
@@ -326,35 +381,266 @@ def atr(candles, period=14):
 def analyze_timeframe(currency, resolution):
     candles = get_candles(currency, resolution)
 
-    if not candles or len(candles) < 35:
+    if not candles or len(candles) < 40:
         return None
 
     closes = [x["close"] for x in candles]
+    volumes = [x["volume"] for x in candles]
 
     fast = ema(closes, 9)
-    slow = ema(closes, 21)
+    medium = ema(closes, 21)
+    slow = ema(closes, 50)
     current_rsi = rsi(closes)
+    current_macd = macd(closes)
     current_atr = atr(candles)
 
-    if any(x is None for x in [fast, slow, current_rsi, current_atr]):
+    if any(x is None for x in [
+        fast, medium, slow, current_rsi,
+        current_macd, current_atr
+    ]):
         return None
 
     direction = "خنثی"
 
-    if fast > slow and 50 < current_rsi < 70:
+    if fast > medium > slow and current_macd > 0:
         direction = "صعودی"
-    elif fast < slow and 30 < current_rsi < 50:
+
+    elif fast < medium < slow and current_macd < 0:
         direction = "نزولی"
+
+    avg_volume = (
+        sum(volumes[-21:-1]) / 20
+        if len(volumes) >= 21 else 0
+    )
+
+    volume_ratio = (
+        volumes[-1] / avg_volume
+        if avg_volume > 0 else None
+    )
+
+    recent = candles[-20:]
+    support = min(x["low"] for x in recent)
+    resistance = max(x["high"] for x in recent)
 
     return {
         "direction": direction,
+        "price": closes[-1],
         "rsi": current_rsi,
+        "macd": current_macd,
         "atr": current_atr,
-        "price": closes[-1]
+        "ema9": fast,
+        "ema21": medium,
+        "ema50": slow,
+        "volume_ratio": volume_ratio,
+        "support": support,
+        "resistance": resistance
     }
 
 
-def make_signal(currency):
+# =========================
+# دفتر سفارشات و نقدینگی
+# =========================
+
+def get_orderbook(currency):
+    # ابتدا بازار تتر و سپس بازار ریالی
+    for suffix in ["USDT", "IRT"]:
+        symbol = currency.upper() + suffix
+
+        try:
+            data = safe_get(
+                f"{NOBITEX_URL}/v3/orderbook/{symbol}"
+            )
+
+            if data.get("status") != "ok":
+                continue
+
+            bids = data.get("bids", [])
+            asks = data.get("asks", [])
+
+            if not bids or not asks:
+                continue
+
+            bid_value = sum(
+                float(x[0]) * float(x[1])
+                for x in bids[:20]
+            )
+
+            ask_value = sum(
+                float(x[0]) * float(x[1])
+                for x in asks[:20]
+            )
+
+            total = bid_value + ask_value
+
+            if total <= 0:
+                continue
+
+            buy_percent = bid_value / total * 100
+            sell_percent = ask_value / total * 100
+
+            return {
+                "symbol": symbol,
+                "buy_percent": buy_percent,
+                "sell_percent": sell_percent,
+                "bid_value": bid_value,
+                "ask_value": ask_value,
+                "last_price": float(
+                    data.get("lastTradePrice", 0)
+                )
+            }
+
+        except Exception:
+            logging.exception(
+                "Orderbook unavailable: %s", symbol
+            )
+
+    return None
+
+
+# =========================
+# اخبار CryptoPanic
+# =========================
+
+def get_news(currency):
+    if not NEWS_KEY:
+        return None, "کلید اخبار تنظیم نشده است."
+
+    try:
+        data = safe_get(
+            f"https://cryptopanic.com/api/{NEWS_PLAN}/v2/posts/",
+            {
+                "auth_token": NEWS_KEY,
+                "currencies": currency.upper(),
+                "public": "true"
+            }
+        )
+
+        results = data.get("results", [])
+        news = []
+
+        for item in results[:5]:
+            title = item.get("title", "")
+            url = item.get("url", "")
+            published = item.get("published_at", "")
+            source = item.get("domain", "")
+
+            if title:
+                news.append({
+                    "title": title[:250],
+                    "url": url,
+                    "date": published,
+                    "source": source
+                })
+
+        return news, None
+
+    except Exception:
+        logging.exception("News service error")
+        return None, "دریافت اخبار با خطا مواجه شد."
+
+
+# =========================
+# بررسی نهنگ‌ها
+# =========================
+
+def get_whale_activity(currency):
+    if not WHALE_KEY:
+        return None, "کلید سرویس نهنگ‌ها تنظیم نشده است."
+
+    # این سرویس فقط برای زنجیره‌های پشتیبانی‌شده
+    chains = {
+        "btc": "bitcoin",
+        "eth": "ethereum",
+        "doge": "dogecoin",
+        "trx": "tron"
+    }
+
+    chain = chains.get(currency)
+
+    if not chain:
+        return None, "زنجیره این ارز در این بررسی پشتیبانی نمی‌شود."
+
+    try:
+        status = safe_get(
+            f"https://leviathan.whale-alert.io/{chain}/status",
+            {"api_key": WHALE_KEY}
+        )
+
+        end_height = int(status["end_height"])
+
+        data = safe_get(
+            f"https://leviathan.whale-alert.io/{chain}/transactions",
+            {
+                "api_key": WHALE_KEY,
+                "start_height": max(0, end_height - 3),
+                "end_height": end_height,
+                "limit": 30,
+                "order": "desc"
+            }
+        )
+
+        transactions = data.get("transactions", [])
+
+        return transactions[:5], None
+
+    except Exception:
+        logging.exception("Whale service error")
+        return None, "اطلاعات نهنگ‌ها قابل دریافت نیست."
+
+
+# =========================
+# مشورت دو مدل هوش مصنوعی
+# =========================
+
+def ask_ai(model, prompt):
+    if not AI_KEY:
+        return None
+
+    try:
+        response = session.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {AI_KEY}",
+                "Content-Type": "application/json"
+            },
+            json={
+                "model": model,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a cautious crypto market analyst. "
+                            "Use only supplied evidence. Never invent "
+                            "prices, news, whale movements or indicators. "
+                            "Clearly state uncertainty. Do not execute "
+                            "or recommend automatic trading."
+                        )
+                    },
+                    {"role": "user", "content": prompt}
+                ],
+                "temperature": 0.2,
+                "max_tokens": 500
+            },
+            timeout=45
+        )
+
+        response.raise_for_status()
+        data = response.json()
+
+        return data["choices"][0]["message"]["content"]
+
+    except Exception:
+        logging.exception("AI request failed: %s", model)
+        return None
+
+
+# =========================
+# ساخت گزارش جامع
+# =========================
+
+def make_analysis(currency):
+    name = COINS.get(currency, currency.upper())
+
     timeframes = {
         "۱۵ دقیقه": 15,
         "۱ ساعت": 60,
@@ -363,376 +649,162 @@ def make_signal(currency):
 
     results = {}
 
-    for name, resolution in timeframes.items():
+    for name_tf, resolution in timeframes.items():
         try:
-            results[name] = analyze_timeframe(currency, resolution)
+            results[name_tf] = analyze_timeframe(
+                currency, resolution
+            )
         except Exception:
-            logging.exception("Analysis failed: %s", name)
-            results[name] = None
+            logging.exception("Timeframe error")
+            results[name_tf] = None
 
-    if any(x is None for x in results.values()):
-        return (
-            "⚠️ سیگنال معتبر وجود ندارد.\n"
-            "اطلاعات کافی برای تحلیل سه تایم‌فریم دریافت نشد."
+    lines = [
+        f"🔎 گزارش جامع تحلیل {name}",
+        "",
+        "۱. تحلیل تکنیکال"
+    ]
+
+    valid = [
+        x for x in results.values()
+        if x is not None
+    ]
+
+    for tf, item in results.items():
+        if item is None:
+            lines.append(f"{tf}: داده کافی در دسترس نیست.")
+            continue
+
+        lines.append(
+            f"{tf}: {item['direction']} | "
+            f"RSI: {fmt(item['rsi'], 1)} | "
+            f"MACD: {fmt(item['macd'], 6)}"
         )
 
-    directions = [item["direction"] for item in results.values()]
+        lines.append(
+            f"حمایت تقریبی: {fmt(item['support'], 6)} | "
+            f"مقاومت تقریبی: {fmt(item['resistance'], 6)}"
+        )
+
+        if item["volume_ratio"] is not None:
+            lines.append(
+                f"حجم نسبت به میانگین: "
+                f"{fmt(item['volume_ratio'], 2)} برابر"
+            )
+
+    # دفتر سفارشات
+    lines.extend(["", "۲. نقدینگی و دفتر سفارشات"])
+
+    orderbook = get_orderbook(currency)
+
+    if orderbook:
+        lines.append(
+            f"بازار بررسی‌شده: {orderbook['symbol']}"
+        )
+        lines.append(
+            f"فشار خرید: {fmt(orderbook['buy_percent'], 1)}٪"
+        )
+        lines.append(
+            f"فشار فروش: {fmt(orderbook['sell_percent'], 1)}٪"
+        )
+        lines.append(
+            "توجه: سفارش‌های دفتر سفارشات ممکن است لغو شوند."
+        )
+    else:
+        lines.append("اطلاعات دفتر سفارشات در دسترس نیست.")
+
+    # اخبار
+    lines.extend(["", "۳. اخبار بازار"])
+
+    news, news_error = get_news(currency)
+
+    if news:
+        for item in news:
+            lines.append("• " + item["title"])
+            lines.append(
+                f"منبع: {item['source']} | زمان: {item['date']}"
+            )
+            if item["url"]:
+                lines.append(item["url"])
+    else:
+        lines.append(news_error or "اخبار در دسترس نیست.")
+
+    # نهنگ‌ها
+    lines.extend(["", "۴. فعالیت نهنگ‌ها"])
+
+    whales, whale_error = get_whale_activity(currency)
+
+    if whales:
+        lines.append(
+            f"تعداد تراکنش‌های قابل بررسی: {len(whales)}"
+        )
+        for tx in whales[:3]:
+            lines.append(
+                f"تراکنش: {tx.get('hash', 'شناسه نامشخص')}"
+            )
+    else:
+        lines.append(whale_error)
+
+    # نتیجه اولیه
+    directions = [
+        item["direction"] for item in valid
+    ]
+
     bullish = directions.count("صعودی")
     bearish = directions.count("نزولی")
 
-    if bullish >= 2 and results["۴ ساعت"]["direction"] == "صعودی":
-        direction = "لانگ (خرید)"
+    if len(valid) < 3:
+        direction = "نامشخص؛ داده سه تایم‌فریم کامل نیست."
+    elif bullish >= 2 and results["۴ ساعت"]["direction"] == "صعودی":
+        direction = "تمایل صعودی"
     elif bearish >= 2 and results["۴ ساعت"]["direction"] == "نزولی":
-        direction = "شورت (فروش)"
+        direction = "تمایل نزولی"
     else:
-        return (
-            "⚠️ سیگنال معتبر وجود ندارد.\n"
-            "سه تایم‌فریم هماهنگی کافی ندارند."
-        )
-
-    base = results["۴ ساعت"]
-    entry = base["price"]
-    distance = base["atr"] * 1.5
-
-    if distance <= 0:
-        return "⚠️ سیگنال معتبر وجود ندارد؛ محاسبه حد ضرر ممکن نشد."
-
-    risk_usd = CAPITAL_USD * RISK_PERCENT / 100
-
-    if direction.startswith("لانگ"):
-        stop = entry - distance
-        target = entry + distance * 2
-    else:
-        stop = entry + distance
-        target = entry - distance * 2
-
-    lines = [
-        f"📈 تحلیل {currency.upper()}/USDT",
-        "",
-        f"جهت احتمالی: {direction}",
-        f"قیمت ورود مرجع: {fmt(entry, 8)} دلار",
-        f"حد ضرر: {fmt(stop, 8)} دلار",
-        f"حد سود: {fmt(target, 8)} دلار",
-        "نسبت سود به ضرر: ۲ به ۱",
-        f"سرمایه مبنا: {fmt(CAPITAL_USD)} دلار",
-        f"ریسک فرضی: {fmt(risk_usd)} دلار",
-        "",
-        "وضعیت تایم‌فریم‌ها:"
-    ]
-
-    for name, item in results.items():
-        lines.append(
-            f"{name}: {item['direction']} | RSI: {fmt(item['rsi'], 2)}"
-        )
+        direction = "خنثی یا دارای اختلاف تایم‌فریم"
 
     lines.extend([
         "",
-        "⚠️ این تحلیل تضمین سود نیست.",
-        "معامله واقعی انجام نشده است."
+        "۵. جمع‌بندی اولیه",
+        direction
     ])
 
-    return "\n".join(lines)
+    # حد ضرر و حد سود صرفاً تخمینی
+    if len(valid) == 3:
+        base = results["۴ ساعت"]
+        distance = base["atr"] * 1.5
 
-
-ALIASES = {
-    "dexe": "dexe",
-    "دکسی": "dexe",
-    "دکس": "dexe",
-
-    "btc": "btc",
-    "bitcoin": "btc",
-    "بیت کوین": "btc",
-    "بیتکوین": "btc",
-    "بیت کویین": "btc",
-    "بیت": "btc",
-
-    "eth": "eth",
-    "ethereum": "eth",
-    "اتریوم": "eth",
-
-    "dogs": "dogs",
-    "داگز": "dogs",
-    "داگ": "dogs",
-
-    "ton": "ton",
-    "toncoin": "ton",
-    "تون": "ton",
-    "تون کوین": "ton",
-    "تون کویین": "ton",
-
-    "not": "not",
-    "notcoin": "not",
-    "نات": "not",
-    "نات کوین": "not",
-    "نات کویین": "not",
-
-    "bnb": "bnb",
-    "binance coin": "bnb",
-    "بی ان بی": "bnb",
-    "بایننس": "bnb",
-
-    "doge": "doge",
-    "dogecoin": "doge",
-    "دوج": "doge",
-    "دوج کوین": "doge",
-    "دوج کویین": "doge",
-
-    "usdt": "usdt",
-    "tether": "usdt",
-    "تتر": "usdt",
-    "دلار": "usdt",
-    "دلار آمریکا": "usdt",
-    "usd": "usdt",
-
-    "hmstr": "hmstr",
-    "hamster": "hmstr",
-    "همستر": "hmstr",
-
-    "gram": "gram",
-    "گرام": "gram",
-
-    "xaut": "xaut",
-    "tether gold": "xaut",
-    "تترگلد": "xaut",
-    "تتر گلد": "xaut",
-
-    "gold": "gold",
-    "طلا": "gold",
-
-    "oil": "oil",
-    "نفت": "oil"
-}
-
-
-def find_currency(text):
-    text = normalize(text)
-
-    if text in ALIASES:
-        return ALIASES[text]
-
-    # اول عبارت‌های چندکلمه‌ای را بررسی می‌کنیم
-    for phrase in sorted(ALIASES, key=len, reverse=True):
-        if phrase in text:
-            return ALIASES[phrase]
-
-    return None
-
-
-def all_prices_report():
-    lines = ["📊 نمایش قیمت دارایی‌ها", ""]
-
-    for currency in COINS:
-        lines.append(price_report(currency))
-        lines.append("\n--------------------\n")
-
-    return "\n".join(lines)
-
-
-def handle_message(message):
-    global WATCH_CHAT_ID
-
-    chat_id = message["chat"]["id"]
-    WATCH_CHAT_ID = chat_id
-
-    raw_text = message.get("text", "")
-    text = normalize(raw_text)
-
-    if not text:
-        return
-
-    if text in ["/start", "شروع", "/start@bot"]:
-        send_message(
-            chat_id,
-            "سلام! 👋\n"
-            "ربات قیمت و تحلیل بازار آماده است.\n\n"
-            "از دکمه‌های پایین استفاده کن یا نام ارز را فارسی یا انگلیسی بنویس.\n\n"
-            "مثلاً فقط بنویس: دکسی\n"
-            "قیمت دلار و تومان و تحلیل آن نمایش داده می‌شود.\n\n"
-            "برای دیدن قیمت همه دارایی‌ها دکمه «نمایش همه قیمت‌ها» را بزن.",
-            True
-        )
-        return
-
-    if text in ["/help", "راهنما"]:
-        send_message(
-            chat_id,
-            "📌 راهنمای ربات\n\n"
-            "فقط نام ارز را بنویس؛ مثلاً:\n"
-            "دکسی یا DEXE\n"
-            "بیت کوین یا BTC\n"
-            "اتریوم یا ETH\n"
-            "داگز یا DOGS\n\n"
-            "قیمت به دلار و تومان و تحلیل در یک پیام می‌آید.\n"
-            "اگر شرایط بازار مناسب نباشد، پیام «سیگنال معتبر وجود ندارد» نمایش داده می‌شود.\n\n"
-            "برای دیدن همه قیمت‌ها دکمه نمایش همه قیمت‌ها را بزن.",
-            True
-        )
-        return
-
-    if text in ["/prices", "نمایش همه قیمت ها", "همه قیمت ها", "قیمت همه"]:
-        send_message(chat_id, all_prices_report(), True)
-        return
-
-    currency = None
-    action = "both"
-
-    parts = text.split()
-
-    if parts and parts[0] == "/price":
-        action = "price"
-        currency = find_currency(" ".join(parts[1:]))
-
-    elif parts and parts[0] == "/signal":
-        action = "signal"
-        currency = find_currency(" ".join(parts[1:]))
-
-    else:
-        currency = find_currency(text)
-
-    if not currency:
-        send_message(
-            chat_id,
-            "نام دارایی را متوجه نشدم.\n"
-            "نام فارسی یا انگلیسی آن را بنویس یا از دکمه‌های پایین استفاده کن.",
-            True
-        )
-        return
-
-    name = COINS.get(currency, currency.upper())
-
-    if action == "price":
-        send_message(chat_id, price_report(currency), True)
-        return
-
-    if action == "signal":
-        if currency not in SIGNAL_COINS:
-            result = "⚠️ سیگنال معتبر وجود ندارد.\nاطلاعات نموداری کافی برای این دارایی در دسترس نیست."
-        else:
-            result = make_signal(currency)
-
-        send_message(chat_id, result, True)
-        return
-
-    # درخواست عادی: قیمت و سیگنال با هم
-    send_message(
-        chat_id,
-        price_report(currency) + "\n\n⏳ در حال بررسی سیگنال...",
-        True
-    )
-
-    if currency not in SIGNAL_COINS:
-        signal = (
-            "⚠️ سیگنال معتبر وجود ندارد.\n"
-            "اطلاعات نموداری کافی برای تحلیل این دارایی در دسترس نیست."
-        )
-    else:
-        try:
-            signal = make_signal(currency)
-        except Exception:
-            logging.exception("Signal failed: %s", currency)
-            signal = "⚠️ سیگنال معتبر وجود ندارد."
-
-    send_message(
-        chat_id,
-        f"📊 نتیجه تحلیل {name}\n\n{signal}",
-        True
-    )
-
-
-def auto_monitor():
-    global WATCH_CHAT_ID
-
-    while True:
-        time.sleep(900)
-
-        chat_id = WATCH_CHAT_ID
-
-        if not chat_id:
-            continue
-
-        for currency in ["btc", "eth", "dexe"]:
-            try:
-                result = make_signal(currency)
-
-                if "جهت احتمالی: لانگ" in result:
-                    direction = "LONG"
-                elif "جهت احتمالی: شورت" in result:
-                    direction = "SHORT"
-                else:
-                    LAST_AUTO_SIGNAL.pop(currency, None)
-                    continue
-
-                if LAST_AUTO_SIGNAL.get(currency) == direction:
-                    continue
-
-                send_message(
-                    chat_id,
-                    "🔔 سیگنال جدید بازار\n\n" + result,
-                    True
-                )
-
-                LAST_AUTO_SIGNAL[currency] = direction
-
-            except Exception:
-                logging.exception("Automatic monitoring failed: %s", currency)
-
-
-def polling():
-    global offset
-
-    while True:
-        try:
-            data = bale_call(
-                "getUpdates",
-                {
-                    "offset": offset,
-                    "timeout": 25
-                }
+        if distance > 0 and direction == "تمایل صعودی":
+            lines.append(
+                f"حد ضرر تخمینی: {fmt(base['price'] - distance, 8)}"
+            )
+            lines.append(
+                f"هدف تخمینی: {fmt(base['price'] + distance * 2, 8)}"
             )
 
-            for update in data.get("result", []):
-                offset = update["update_id"] + 1
-                message = update.get("message")
+        elif distance > 0 and direction == "تمایل نزولی":
+            lines.append(
+                f"حد ضرر تخمینی: {fmt(base['price'] + distance, 8)}"
+            )
+            lines.append(
+                f"هدف تخمینی: {fmt(base['price'] - distance * 2, 8)}"
+            )
 
-                if message and message.get("text"):
-                    try:
-                        handle_message(message)
-                    except Exception:
-                        logging.exception("Message handling failed")
-                        try:
-                            send_message(
-                                message["chat"]["id"],
-                                "خطا در اجرای درخواست. دوباره تلاش کن.",
-                                True
-                            )
-                        except Exception:
-                            logging.exception("Error reply failed")
+    # هوش مصنوعی
+    lines.extend(["", "۶. بررسی هوش مصنوعی"])
 
-        except Exception:
-            logging.exception("Bale polling error")
-            time.sleep(5)
+    evidence = "\n".join(lines)
 
+    if AI_KEY:
+        prompt = (
+            "این داده‌های واقعی دریافت‌شده از بازار هستند. "
+            "تحلیل مستقل انجام بده. اطلاعاتی که در داده نیست "
+            "را حدس نزن. اختلاف نظر و ریسک‌ها را بیان کن.\n\n"
+            + evidence
+        )
 
-@app.route("/")
-def home():
-    return jsonify({
-        "ok": True,
-        "service": "Nobitex Bale Bot",
-        "mode": "read_only"
-    })
+        ai1 = ask_ai(AI_MODEL_1, prompt)
+        ai2 = ask_ai(AI_MODEL_2, prompt)
 
+        lines.append(f"مدل اول ({AI_MODEL_1}):")
+        lines.append(ai1 or "پاسخ دریافت نشد.")
 
-@app.route("/health")
-def health():
-    return jsonify({"ok": True})
-
-
-if BALE_TOKEN:
-    threading.Thread(target=polling, daemon=True).start()
-    threading.Thread(target=auto_monitor, daemon=True).start()
-else:
-    logging.error("BALE_BOT_TOKEN is not configured")
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8000)
+        lines.append("
