@@ -1,8 +1,6 @@
-
+# -*- coding: utf-8 -*-
 import os
 import time
-import json
-import html
 import logging
 import threading
 import xml.etree.ElementTree as ET
@@ -10,490 +8,232 @@ import xml.etree.ElementTree as ET
 import requests
 from flask import Flask, jsonify
 
-# ==================================================
-# 1. SETTINGS
-# ==================================================
-
+logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s"
-)
-log = logging.getLogger("market-bot")
-
-BALE_TOKEN = (
-    os.getenv("BALE_BOT_TOKEN")
-    or os.getenv("TELEGRAM_BOT_TOKEN")
-    or ""
-).strip()
-
-BALE_API = f"https://tapi.bale.ai/bot{BALE_TOKEN}"
+TOKEN = os.getenv("BALE_BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN", "")
+BALE_API = "https://tapi.bale.ai/bot" + TOKEN
 NOBITEX_API = "https://apiv2.nobitex.ir"
 
 HTTP = requests.Session()
-HTTP.headers.update({
-    "User-Agent": "Nobitex-ReadOnly-Bot/1.0"
-})
-
-SUBSCRIBERS = set()
-SEEN_NEWS = set()
-UPDATE_OFFSET = 0
-POLLING_STARTED = False
-START_LOCK = threading.Lock()
-
-CHAT_FILE = "/tmp/nobitex_bale_subscribers.json"
-
-# ==================================================
-# 2. ASSETS
-# ==================================================
+HTTP.headers.update({"User-Agent": "NobitexReadOnlyBot/1.0"})
 
 ASSETS = [
-    ("BTC", "بیت‌کوین"),
-    ("ETH", "اتریوم"),
-    ("BNB", "بایننس‌کوین"),
-    ("USDT", "تتر"),
-    ("TON", "تون"),
-    ("DOGS", "داگز"),
-    ("NOT", "نات‌کوین"),
-    ("DEXE", "دکسی"),
-    ("HMSTR", "همستر"),
-    ("TRX", "ترون"),
-    ("XRP", "ریپل"),
-    ("SOL", "سولانا"),
-    ("DOGE", "دوج‌کوین"),
-    ("LTC", "لایت‌کوین"),
-    ("LINK", "چین‌لینک"),
-    ("AVAX", "آوالانچ"),
-    ("ADA", "کاردانو"),
-    ("SHIB", "شیبا"),
-    ("POL", "پالیگان")
+    ("بیت‌کوین", "btc", "BTCUSDT"),
+    ("اتریوم", "eth", "ETHUSDT"),
+    ("بایننس کوین", "bnb", "BNBUSDT"),
+    ("دکسی", "dexe", "DEXEUSDT"),
+    ("تون", "ton", "TONUSDT"),
+    ("داگز", "dogs", "DOGSUSDT"),
+    ("نات‌کوین", "not", "NOTUSDT"),
+    ("همستر", "hmstr", "HMSTRUSDT"),
+    ("سولانا", "sol", "SOLUSDT"),
+    ("ریپل", "xrp", "XRPUSDT"),
+    ("ترون", "trx", "TRXUSDT"),
+    ("تتر", "usdt", "USDTIRT"),
 ]
 
-NAME_TO_SYMBOL = {}
+NAME_MAP = {}
+for fa, key, pair in ASSETS:
+    NAME_MAP[key] = (fa, pair)
+    NAME_MAP[fa.lower()] = (fa, pair)
 
-for symbol, name in ASSETS:
-    NAME_TO_SYMBOL[symbol.lower()] = symbol
-    NAME_TO_SYMBOL[name.lower()] = symbol
-
-NAME_TO_SYMBOL.update({
-    "بیت کوین": "BTC",
-    "بیتکوین": "BTC",
-    "بیت‌کوین": "BTC",
-    "اتریوم": "ETH",
-    "بایننس": "BNB",
-    "بایننس کوین": "BNB",
-    "تون کوین": "TON",
-    "تون": "TON",
-    "داگز": "DOGS",
-    "نات": "NOT",
-    "نات کوین": "NOT",
-    "دکسی": "DEXE",
-    "دکس": "DEXE",
-    "همستر": "HMSTR",
-    "تتر": "USDT",
-    "ترون": "TRX",
-    "ریپل": "XRP",
-    "دوج": "DOGE",
-    "دوج کوین": "DOGE",
-    "سولانا": "SOL"
+NAME_MAP.update({
+    "دکسی": ("دکسی", "DEXEUSDT"),
+    "بیت کوین": ("بیت‌کوین", "BTCUSDT"),
+    "اتریوم": ("اتریوم", "ETHUSDT"),
+    "تون کوین": ("تون", "TONUSDT"),
+    "نات کوین": ("نات‌کوین", "NOTUSDT"),
+    "همستر": ("همستر", "HMSTRUSDT"),
 })
 
-# ==================================================
-# 3. NEWS SOURCES
-# ==================================================
-
-NEWS_FEEDS = [
-    "https://www.coindesk.com/arc/outboundfeeds/rss/",
-    "https://cointelegraph.com/rss",
-    "https://decrypt.co/feed"
-]
-
-IMPORTANT_WORDS = [
-    "bitcoin", "ethereum", "crypto",
-    "cryptocurrency", "sec", "etf",
-    "federal reserve", "interest rate",
-    "rate cut", "rate hike", "hack",
-    "hacked", "exploit", "binance",
-    "coinbase", "regulation", "ban",
-    "approval", "war", "sanction",
-    "inflation", "liquidation",
-    "نوبیتکس", "بیت کوین", "اتریوم",
-    "تحریم", "هک", "جنگ", "نرخ بهره",
-    "تورم", "صندوق"
-]
-
-# ==================================================
-# 4. GENERAL FUNCTIONS
-# ==================================================
-
-def fmt(value, digits=4):
-    try:
-        n = float(value)
-        if abs(n) >= 1000:
-            return f"{n:,.0f}"
-        return f"{n:,.{digits}f}".rstrip("0").rstrip(".")
-    except Exception:
-        return "نامشخص"
+KEYBOARD = {
+    "keyboard": [
+        [{"text": "🚀 شروع"}, {"text": "💰 قیمت‌ها"}],
+        [{"text": "📊 سیگنال دکسی"}, {"text": "📈 سیگنال بیت‌کوین"}],
+        [{"text": "📰 اخبار بازار"}, {"text": "ℹ️ راهنما"}]
+    ],
+    "resize_keyboard": True
+}
 
 
-def get_json(url, params=None, timeout=20):
-    try:
-        response = HTTP.get(
-            url,
-            params=params,
-            timeout=timeout
-        )
-        response.raise_for_status()
-        return response.json()
-    except Exception as exc:
-        log.warning("HTTP error: %s", exc)
-        return None
-
-
-def load_subscribers():
-    global SUBSCRIBERS
-    try:
-        with open(CHAT_FILE, "r", encoding="utf-8") as f:
-            SUBSCRIBERS = set(
-                str(x) for x in json.load(f)
-            )
-    except Exception:
-        SUBSCRIBERS = set()
-
-
-def save_subscribers():
-    try:
-        with open(CHAT_FILE, "w", encoding="utf-8") as f:
-            json.dump(
-                list(SUBSCRIBERS),
-                f,
-                ensure_ascii=False
-            )
-    except Exception as exc:
-        log.warning("Save subscribers error: %s", exc)
-
-
-# ==================================================
-# 5. BALE BOT
-# ==================================================
-
-def bale_call(method, payload=None, timeout=30):
-    if not BALE_TOKEN:
-        return {"ok": False}
+def bale_call(method, payload=None):
+    if not TOKEN:
+        logging.error("BALE_BOT_TOKEN is not configured")
+        return {}
 
     try:
         response = HTTP.post(
             f"{BALE_API}/{method}",
             json=payload or {},
-            timeout=timeout
+            timeout=20
         )
         response.raise_for_status()
         return response.json()
-    except Exception as exc:
-        log.warning("Bale API error: %s", exc)
-        return {"ok": False}
-
-
-def send_message(chat_id, message, keyboard=True):
-    payload = {
-        "chat_id": chat_id,
-        "text": message,
-        "disable_web_page_preview": True
-    }
-
-    if keyboard:
-        payload["reply_markup"] = {
-            "keyboard": [
-                [
-                    {"text": "🚀 شروع"},
-                    {"text": "📊 قیمت ارزها"}
-                ],
-                [
-                    {"text": "📈 سیگنال بازار"},
-                    {"text": "📰 اخبار بازار"}
-                ],
-                [
-                    {"text": "📈 سیگنال دکسی"},
-                    {"text": "📈 سیگنال بیت‌کوین"}
-                ],
-                [
-                    {"text": "📈 سیگنال اتریوم"},
-                    {"text": "🔔 هشدار اخبار"}
-                ],
-                [
-                    {"text": "🤖 وضعیت ربات"},
-                    {"text": "ℹ️ راهنما"}
-                ]
-            ],
-            "resize_keyboard": True,
-            "is_persistent": True
-        }
-
-    return bale_call("sendMessage", payload)
-
-
-# ==================================================
-# 6. NOBITEX MARKET DATA
-# ==================================================
-
-def get_market_stats():
-    data = get_json(
-        NOBITEX_API + "/market/stats"
-    )
-
-    if not isinstance(data, dict):
+    except Exception:
+        logging.exception("Bale API request failed")
         return {}
 
-    stats = data.get("stats", {})
-    return stats if isinstance(stats, dict) else {}
+
+def send_message(chat_id, text):
+    return bale_call("sendMessage", {
+        "chat_id": chat_id,
+        "text": text,
+        "reply_markup": KEYBOARD
+    })
 
 
-def find_market(stats, symbol):
-    symbol = symbol.lower()
-
-    for quote in ("usdt", "rls"):
-        wanted = f"{symbol}-{quote}"
-
-        for key, value in stats.items():
-            normalized = (
-                str(key).lower().replace("_", "-")
-            )
-
-            if normalized == wanted:
-                if isinstance(value, dict):
-                    return normalized, value
-
-    return None, None
-
-
-def get_usdt_toman(stats):
-    _, market = find_market(stats, "usdt")
-
-    if not market:
-        return None
-
+def get_stats():
     try:
-        return float(market["latest"]) / 10
+        response = HTTP.get(
+            NOBITEX_API + "/market/stats",
+            timeout=20
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data.get("stats", {})
     except Exception:
-        return None
+        logging.exception("Nobitex stats failed")
+        return {}
 
 
-def get_coin_price(stats, symbol, usdt_toman):
-    key, market = find_market(stats, symbol)
-
-    if not market:
-        return None
-
+def number(value):
     try:
-        latest = float(market["latest"])
-
-        if key.endswith("-usdt"):
-            usd = latest
-            toman = (
-                latest * usdt_toman
-                if usdt_toman is not None
-                else None
-            )
-
-        elif key.endswith("-rls"):
-            toman = latest / 10
-
-            _, usdt_market = find_market(stats, "usdt")
-
-            if usdt_market:
-                usdt_rial = float(usdt_market["latest"])
-                usd = (
-                    latest / usdt_rial
-                    if usdt_rial
-                    else None
-                )
-            else:
-                usd = None
-
-        else:
-            return None
-
-        return {
-            "usd": usd,
-            "toman": toman,
-            "change": market.get("dayChange")
-        }
-
-    except Exception:
+        return float(value)
+    except (TypeError, ValueError):
         return None
 
 
-def one_price_message(symbol):
-    stats = get_market_stats()
+def find_stat(stats, pair):
+    pair = pair.lower()
 
-    if not stats:
-        return "اتصال به بازار نوبیتکس برقرار نشد."
-
-    name = next(
-        (n for s, n in ASSETS if s == symbol),
-        symbol
-    )
-
-    usdt_toman = get_usdt_toman(stats)
-    price = get_coin_price(
-        stats,
-        symbol,
-        usdt_toman
-    )
-
-    if not price:
+    if pair == "usdtirt":
         return (
-            f"قیمت {name} در بازارهای قابل دریافت "
-            "نوبیتکس پیدا نشد."
+            stats.get("usdt-rls")
+            or stats.get("usdt-irt")
+            or {}
         )
 
-    try:
-        change = f"{float(price['change']):+.2f}%"
-    except Exception:
-        change = "نامشخص"
+    key = pair.replace("usdt", "-usdt")
+    return stats.get(key) or stats.get(pair) or {}
 
-    return (
-        f"📊 قیمت {name} ({symbol})\n\n"
-        f"💲 دلار: ${fmt(price['usd'])}\n"
-        f"💵 تومان: {fmt(price['toman'])}\n"
-        f"📉 تغییر روزانه: {change}\n\n"
-        "منبع: نوبیتکس"
+
+def get_prices_text():
+    stats = get_stats()
+
+    usdt_stat = (
+        stats.get("usdt-rls")
+        or stats.get("usdt-irt")
+        or {}
     )
 
-
-def prices_message():
-    stats = get_market_stats()
-
-    if not stats:
-        return "دریافت قیمت از نوبیتکس ناموفق بود. بعداً امتحان کن."
-
-    usdt_toman = get_usdt_toman(stats)
+    usdt_rial = number(usdt_stat.get("latest"))
+    usdt_toman = usdt_rial / 10 if usdt_rial else None
 
     lines = [
-        "📊 قیمت دارایی‌ها در نوبیتکس",
+        "💰 قیمت بازار",
+        "منبع قیمت رمزارزها: نوبیتکس",
         ""
     ]
 
-    if usdt_toman is not None:
-        lines.append(
-            f"💵 تتر: {fmt(usdt_toman)} تومان"
-        )
-        lines.append(
-            "شاخص تقریبی دلار بر اساس قیمت تتر نوبیتکس"
-        )
-    else:
-        lines.append("قیمت تتر دریافت نشد.")
+    for fa, key, pair in ASSETS:
+        stat = find_stat(stats, pair)
+        price = number(stat.get("latest")) if stat else None
+
+        if key == "usdt":
+            usd = 1.0
+            toman = usdt_toman
+        else:
+            usd = price
+            toman = (
+                price * usdt_toman
+                if price is not None and usdt_toman
+                else None
+            )
+
+        if usd is None:
+            lines.append(
+                f"• {fa}: اطلاعات بازار پیدا نشد"
+            )
+        else:
+            usd_text = (
+                "۱ دلار"
+                if key == "usdt"
+                else f"${usd:,.6g}"
+            )
+
+            toman_text = (
+                f"{toman:,.0f} تومان"
+                if toman is not None
+                else "تومان: ناموجود"
+            )
+
+            lines.append(
+                f"• {fa}: {usd_text} | {toman_text}"
+            )
 
     lines.append("")
-
-    for symbol, name in ASSETS:
-        if symbol == "USDT":
-            continue
-
-        price = get_coin_price(
-            stats,
-            symbol,
-            usdt_toman
-        )
-
-        if not price:
-            lines.append(
-                f"• {name}: بازار قابل دریافت پیدا نشد"
-            )
-            continue
-
-        try:
-            change = f"{float(price['change']):+.2f}%"
-        except Exception:
-            change = "نامشخص"
-
-        lines.append(
-            f"• {name} ({symbol})\n"
-            f"  دلار: ${fmt(price['usd'])}\n"
-            f"  تومان: {fmt(price['toman'])}\n"
-            f"  تغییر روزانه: {change}"
-        )
-
-    lines.extend([
-        "",
-        "🟡 طلا و نفت: قیمت قابل استناد آن‌ها در "
-        "بازار نوبیتکس پیدا نشده است.",
-        "",
-        "⚠️ نرخ دلار، برآورد بازار تتر است و نرخ رسمی نیست."
-    ])
+    lines.append(
+        "قیمت طلا، نفت و دلار آزاد در این نسخه ارائه نمی‌شود؛ "
+        "برای آن‌ها بازار معتبر نوبیتکس در دسترس نیست."
+    )
 
     return "\n".join(lines)
 
 
-# ==================================================
-# 7. TECHNICAL ANALYSIS
-# ==================================================
+def get_candles(symbol, resolution="240", count=100):
+    try:
+        now = int(time.time())
 
-def get_candles(symbol, resolution):
-    now = int(time.time())
+        if resolution == "D":
+            start = now - count * 86400
+        else:
+            start = now - count * int(resolution) * 60
 
-    if resolution == "D":
-        interval = 86400
-    elif resolution == "240":
-        interval = 14400
-    else:
-        interval = 3600
-
-    start = now - 120 * interval
-
-    for suffix in ("IRT", "USDT"):
-        market_symbol = symbol.upper() + suffix
-
-        data = get_json(
+        response = HTTP.get(
             NOBITEX_API + "/market/udf/history",
             params={
-                "symbol": market_symbol,
+                "symbol": symbol,
                 "resolution": resolution,
                 "from": start,
                 "to": now
-            }
+            },
+            timeout=20
         )
 
-        if not isinstance(data, dict):
-            continue
+        response.raise_for_status()
+        data = response.json()
 
         if data.get("s") != "ok":
-            continue
+            return []
 
-        try:
-            closes = [
-                float(x)
-                for x in data.get("c", [])
-                if x is not None
-            ]
+        return [
+            float(value)
+            for value in data.get("c", [])
+        ]
 
-            if len(closes) >= 25:
-                return closes
-
-        except Exception:
-            continue
-
-    return []
+    except Exception:
+        logging.exception("Candle request failed")
+        return []
 
 
-def calculate_ema(values, period):
+def ema(values, period):
     if len(values) < period:
         return None
 
+    alpha = 2 / (period + 1)
     result = sum(values[:period]) / period
-    multiplier = 2 / (period + 1)
 
     for value in values[period:]:
         result = (
-            value * multiplier
-            + result * (1 - multiplier)
+            value * alpha
+            + result * (1 - alpha)
         )
 
     return result
 
 
-def calculate_rsi(values, period=14):
+def rsi(values, period=14):
     if len(values) <= period:
         return None
 
@@ -502,356 +242,167 @@ def calculate_rsi(values, period=14):
         for i in range(1, len(values))
     ]
 
-    gains = [max(x, 0) for x in changes]
-    losses = [max(-x, 0) for x in changes]
+    recent = changes[-period:]
 
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
+    gains = [max(x, 0) for x in recent]
+    losses = [max(-x, 0) for x in recent]
 
-    for i in range(period, len(gains)):
-        avg_gain = (
-            avg_gain * (period - 1) + gains[i]
-        ) / period
-
-        avg_loss = (
-            avg_loss * (period - 1) + losses[i]
-        ) / period
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
 
     if avg_loss == 0:
         return 100.0
 
     rs = avg_gain / avg_loss
+
     return 100 - (100 / (1 + rs))
 
 
-def analyze_timeframe(symbol, resolution, label):
-    closes = get_candles(symbol, resolution)
+def signal_text(key):
+    item = NAME_MAP.get(key.lower())
 
-    if len(closes) < 25:
-        return None
+    if not item:
+        return (
+            "نام ارز را نشناختم.\n"
+            "مثال: سیگنال دکسی\n"
+            "یا: /signal dexe"
+        )
 
-    fast = calculate_ema(closes, 9)
-    slow = calculate_ema(closes, 21)
-    strength = calculate_rsi(closes)
+    fa, symbol = item
+
+    values = get_candles(symbol, "240", 100)
+
+    if len(values) < 30:
+        alternate = symbol.replace(
+            "USDT", "-USDT"
+        ).lower()
+
+        values = get_candles(
+            alternate,
+            "240",
+            100
+        )
+
+    if len(values) < 30:
+        return (
+            f"📊 تحلیل {fa}\n"
+            "داده کندلی ۴ ساعته از نوبیتکس دریافت نشد.\n"
+            "فعلاً سیگنال صادر نمی‌کنم."
+        )
+
+    fast = ema(values, 9)
+    slow = ema(values, 21)
+    strength = rsi(values)
 
     if fast is None or slow is None or strength is None:
-        return None
+        return "داده کافی برای تحلیل وجود ندارد."
 
-    if fast > slow and strength >= 50:
-        direction = "LONG"
-    elif fast < slow and strength <= 50:
-        direction = "SHORT"
+    price = values[-1]
+
+    if fast > slow and strength < 70:
+        direction = "تمایل صعودی (لانگ)"
+    elif fast < slow and strength > 30:
+        direction = "تمایل نزولی (شورت)"
     else:
-        direction = "NEUTRAL"
+        direction = "خنثی؛ بهتر است فعلاً صبر کنی"
 
-    return {
-        "label": label,
-        "direction": direction,
-        "price": closes[-1],
-        "rsi": strength
-    }
-
-
-def analyze_symbol(symbol):
-    name = next(
-        (n for s, n in ASSETS if s == symbol),
-        symbol
+    return (
+        f"📊 تحلیل {fa}\n"
+        f"تایم‌فریم: ۴ ساعته\n\n"
+        f"قیمت آخرین کندل: {price:,.6g}\n"
+        f"EMA9: {fast:,.6g}\n"
+        f"EMA21: {slow:,.6g}\n"
+        f"RSI14: {strength:.1f}\n\n"
+        f"نتیجه: {direction}\n\n"
+        "این تحلیل ساده تکنیکال است و تضمین سود نیست. "
+        "برای ورود، حد ضرر و حد سود باید شرایط بازار "
+        "بیشتر بررسی شود.\n"
+        "ربات هیچ معامله‌ای ثبت نمی‌کند."
     )
 
-    frames = [
-        ("60", "۱ ساعته"),
-        ("240", "۴ ساعته"),
-        ("D", "روزانه")
-    ]
 
-    results = []
-
-    for resolution, label in frames:
-        result = analyze_timeframe(
-            symbol,
-            resolution,
-            label
-        )
-
-        if result:
-            results.append(result)
-
-    if len(results) < 2:
-        return (
-            f"📈 تحلیل {name}\n\n"
-            "داده کندلی معتبر از نوبیتکس کافی نیست. "
-            "فعلاً سیگنال صادر نمی‌شود."
-        )
-
-    long_count = sum(
-        1 for x in results
-        if x["direction"] == "LONG"
-    )
-
-    short_count = sum(
-        1 for x in results
-        if x["direction"] == "SHORT"
-    )
-
-    current = results[-1]["price"]
-
-    lines = [
-        f"📈 تحلیل تکنیکال {name} ({symbol})",
-        ""
-    ]
-
-    for item in results:
-        direction = {
-            "LONG": "صعودی",
-            "SHORT": "نزولی",
-            "NEUTRAL": "خنثی"
-        }[item["direction"]]
-
-        lines.append(
-            f"• {item['label']}: {direction} "
-            f"| RSI: {item['rsi']:.1f}"
-        )
-
-    lines.append("")
-    lines.append(
-        f"قیمت آخرین کندل: {fmt(current, 8)}"
-    )
-
-    if long_count >= 2 and long_count > short_count:
-        lines.extend([
-            "",
-            "🟢 تمایل تکنیکال: لانگ / صعودی",
-            f"محدوده بررسی ورود: نزدیک {fmt(current, 8)}",
-            f"حد ضرر تخمینی: {fmt(current * 0.975, 8)}",
-            f"هدف اول: {fmt(current * 1.03, 8)}",
-            f"هدف دوم: {fmt(current * 1.06, 8)}"
-        ])
-
-    elif short_count >= 2 and short_count > long_count:
-        lines.extend([
-            "",
-            "🔴 تمایل تکنیکال: شورت / نزولی",
-            f"محدوده بررسی ورود: نزدیک {fmt(current, 8)}",
-            f"حد ضرر تخمینی: {fmt(current * 1.025, 8)}",
-            f"هدف اول: {fmt(current * 0.97, 8)}",
-            f"هدف دوم: {fmt(current * 0.94, 8)}"
-        ])
-
-    else:
-        lines.extend([
-            "",
-            "🟡 وضعیت بازار: خنثی یا متناقض",
-            "فعلاً ورود پیشنهاد نمی‌شود."
-        ])
-
-    lines.extend([
-        "",
-        "روش تحلیل: EMA 9، EMA 21 و RSI 14",
-        "⚠️ این خروجی پیش‌بینی قطعی یا توصیه مالی نیست.",
-        "🔒 ربات هیچ معامله یا سفارشی ثبت نمی‌کند."
-    ])
-
-    return "\n".join(lines)
+FEEDS = [
+    "https://www.coindesk.com/arc/outboundfeeds/rss/",
+    "https://cointelegraph.com/rss",
+    "https://decrypt.co/feed"
+]
 
 
-# ==================================================
-# 8. NEWS
-# ==================================================
+def latest_news(limit=5):
+    found = []
 
-def read_feed(url):
-    try:
-        response = HTTP.get(
-            url,
-            timeout=20
-        )
-        response.raise_for_status()
+    for url in FEEDS:
+        try:
+            response = HTTP.get(url, timeout=15)
+            response.raise_for_status()
 
-        root = ET.fromstring(response.content)
-        items = []
+            root = ET.fromstring(response.content)
 
-        for item in root.findall(".//item")[:12]:
-            title = item.findtext(
-                "title",
-                default=""
-            ).strip()
-
-            link = item.findtext(
-                "link",
-                default=""
-            ).strip()
-
-            date = item.findtext(
-                "pubDate",
-                default=""
-            ).strip()
-
-            if title and link:
-                items.append({
-                    "title": title,
-                    "link": link,
-                    "date": date
-                })
-
-        if not items:
-            ns = {
-                "a": "http://www.w3.org/2005/Atom"
-            }
-
-            for entry in root.findall(".//a:entry", ns)[:12]:
-                title = entry.findtext(
-                    "a:title",
-                    default="",
-                    namespaces=ns
+            for item in root.findall(".//item"):
+                title = (
+                    item.findtext("title") or ""
                 ).strip()
 
-                link_element = entry.find(
-                    "a:link",
-                    ns
-                )
-
                 link = (
-                    link_element.attrib.get("href", "")
-                    if link_element is not None
-                    else ""
-                )
+                    item.findtext("link") or ""
+                ).strip()
 
-                date = entry.findtext(
-                    "a:published",
-                    default="",
-                    namespaces=ns
-                )
+                pub = (
+                    item.findtext("pubDate") or ""
+                ).strip()
 
                 if title and link:
-                    items.append({
-                        "title": title,
-                        "link": link,
-                        "date": date or ""
-                    })
+                    found.append((pub, title, link))
 
-        return items
+        except Exception:
+            logging.warning(
+                "News feed unavailable: %s",
+                url
+            )
 
-    except Exception as exc:
-        log.warning("RSS error: %s", exc)
-        return []
+    return found[:limit]
 
 
-def get_news():
-    result = []
-    used = set()
-
-    for feed in NEWS_FEEDS:
-        for item in read_feed(feed):
-            if item["link"] not in used:
-                used.add(item["link"])
-                result.append(item)
-
-    return result[:20]
-
-
-def is_important(item):
-    text = (
-        item["title"] + " " + item["link"]
-    ).lower()
-
-    return any(
-        word in text
-        for word in IMPORTANT_WORDS
-    )
-
-
-def news_message():
-    items = get_news()
+def news_text():
+    items = latest_news()
 
     if not items:
         return (
-            "فعلاً خبر تازه‌ای دریافت نشد یا اتصال "
-            "به منابع خبری برقرار نیست."
+            "فعلاً خبر تازه دریافت نشد. "
+            "ممکن است دسترسی به منابع خبری برقرار نباشد."
         )
 
     lines = [
-        "📰 آخرین خبرهای بازار رمزارز",
+        "📰 تازه‌ترین خبرهای بازار",
         ""
     ]
 
-    for item in items[:8]:
-        title = item["title"]
-        link = item["link"]
-        date = item["date"] or "زمان انتشار اعلام نشده"
-
-        lines.append(title)
-        lines.append(date)
-        lines.append(link)
-        lines.append("")
-
-    lines.append(
-        "منابع: CoinDesk، Cointelegraph و Decrypt"
-    )
+    for index, (pub, title, link) in enumerate(
+        items, 1
+    ):
+        lines.append(
+            f"{index}) {title}\n"
+            f"زمان انتشار: {pub or 'نامشخص'}\n"
+            f"{link}\n"
+        )
 
     return "\n".join(lines)
 
 
-def news_monitor():
-    log.info("NEWS MONITOR STARTED")
+def handle_message(message):
+    chat = message.get("chat", {})
+    chat_id = chat.get("id")
 
-    while True:
-        try:
-            items = get_news()
+    text = (
+        message.get("text") or ""
+    ).strip()
 
-            for item in items:
-                link = item["link"]
+    if not chat_id:
+        return
 
-                if link in SEEN_NEWS:
-                    continue
+    low = text.lower().replace("/", "").strip()
 
-                SEEN_NEWS.add(link)
-
-                if is_important(item):
-                    message = (
-                        "🔔 هشدار خبر مهم احتمالی بازار\n\n"
-                        + item["title"]
-                        + "\n"
-                        + (item["date"] or "")
-                        + "\n"
-                        + link
-                        + "\n\n"
-                        "این هشدار با بررسی کلیدواژه‌ها ساخته شده "
-                        "و به معنی تأیید اثر خبر بر قیمت نیست."
-                    )
-
-                    for chat_id in list(SUBSCRIBERS):
-                        send_message(chat_id, message)
-
-            if len(SEEN_NEWS) > 1000:
-                SEEN_NEWS.clear()
-
-        except Exception:
-            log.exception("News monitor failed")
-
-        time.sleep(300)
-
-
-# ==================================================
-# 9. COMMAND HANDLER
-# ==================================================
-
-def normalize(text):
-    text = (text or "").strip().lower()
-
-    text = text.replace("ي", "ی")
-    text = text.replace("ك", "ک")
-    text = text.replace("\u200c", " ")
-
-    return " ".join(text.split())
-
-
-def handle_message(chat_id, raw_text):
-    text = normalize(raw_text)
-
-    SUBSCRIBERS.add(str(chat_id))
-    save_subscribers()
-
-    if text in (
-        "/start",
+    if low in (
         "start",
         "شروع",
         "🚀 شروع",
@@ -859,18 +410,172 @@ def handle_message(chat_id, raw_text):
     ):
         send_message(
             chat_id,
-            "سلام! 👋\n\n"
-            "ربات پایش بازار نوبیتکس آماده است.\n"
-            "از دکمه‌های منو استفاده کن.\n\n"
-            "🔒 ربات فقط خواندنی است و معامله انجام نمی‌دهد."
+            "سلام! ربات دیده‌بان بازار نوبیتکس آماده است.\n"
+            "از دکمه‌های زیر استفاده کن.\n"
+            "این ربات فقط اطلاعات می‌خواند و معامله نمی‌کند."
         )
-        return
 
-    if text in (
-        "/help",
-        "راهنما",
-        "ℹ️ راهنما"
+    elif low in (
+        "قیمت",
+        "قیمت ها",
+        "قیمت‌ها",
+        "💰 قیمت‌ها",
+        "prices"
     ):
         send_message(
             chat_id,
-     
+            get_prices_text()
+        )
+
+    elif low in (
+        "اخبار",
+        "اخبار بازار",
+        "📰 اخبار بازار",
+        "news"
+    ):
+        send_message(
+            chat_id,
+            news_text()
+        )
+
+    elif low in (
+        "راهنما",
+        "ℹ️ راهنما",
+        "help"
+    ):
+        send_message(
+            chat_id,
+            "دستورها:\n"
+            "قیمت‌ها\n"
+            "سیگنال دکسی\n"
+            "سیگنال بیت‌کوین\n"
+            "/signal dexe\n"
+            "/signal btc\n"
+            "اخبار بازار"
+        )
+
+    elif low.startswith("signal "):
+        name = low.split(None, 1)[1]
+        send_message(
+            chat_id,
+            signal_text(name)
+        )
+
+    elif low.startswith("سیگنال"):
+        name = low.replace(
+            "سیگنال",
+            "",
+            1
+        ).strip()
+
+        if name:
+            send_message(
+                chat_id,
+                signal_text(name)
+            )
+        else:
+            send_message(
+                chat_id,
+                "نام ارز را هم بنویس؛ مثلاً: سیگنال دکسی"
+            )
+
+    elif "دکسی" in low:
+        send_message(
+            chat_id,
+            signal_text("dexe")
+        )
+
+    elif "بیت" in low:
+        send_message(
+            chat_id,
+            signal_text("btc")
+        )
+
+    else:
+        send_message(
+            chat_id,
+            "متوجه نشدم. از دکمه‌ها استفاده کن "
+            "یا بنویس: سیگنال دکسی"
+        )
+
+
+def poll_bale():
+    offset = None
+
+    while True:
+        try:
+            params = {"timeout": 25}
+
+            if offset is not None:
+                params["offset"] = offset
+
+            response = HTTP.get(
+                f"{BALE_API}/getUpdates",
+                params=params,
+                timeout=35
+            )
+
+            response.raise_for_status()
+            data = response.json()
+
+            for update in data.get("result", []):
+                offset = update.get("update_id", 0) + 1
+
+                message = (
+                    update.get("message")
+                    or update.get("edited_message")
+                )
+
+                if message:
+                    handle_message(message)
+
+        except Exception:
+            logging.exception("Bale polling error")
+            time.sleep(5)
+
+
+@app.get("/")
+def home():
+    return jsonify({
+        "ok": True,
+        "service": "Nobitex Bale Market Bot",
+        "mode": "read_only"
+    })
+
+
+@app.get("/health")
+def health():
+    return jsonify({
+        "ok": True,
+        "token_configured": bool(TOKEN),
+        "mode": "read_only"
+    })
+
+
+_started = False
+
+
+def start_background_tasks():
+    global _started
+
+    if _started or not TOKEN:
+        return
+
+    _started = True
+
+    thread = threading.Thread(
+        target=poll_bale,
+        daemon=True
+    )
+
+    thread.start()
+
+
+start_background_tasks()
+
+
+if __name__ == "__main__":
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "8000"))
+    )
