@@ -1,231 +1,157 @@
 
 import os
+import time
 import logging
+import threading
 import requests
-from flask import Flask, request, abort, jsonify
+from flask import Flask, request, jsonify
 
-logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
+logging.basicConfig(level=logging.INFO)
 
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
-BASE_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+BALE_TOKEN = os.getenv("BALE_BOT_TOKEN")
 NOBITEX_URL = "https://apiv2.nobitex.ir"
+BALE_URL = "https://tapi.bale.ai/bot"
 
+offset = 0
 
-def telegram(method, payload):
-    if not BOT_TOKEN:
-        logging.error("Telegram token is missing")
-        return False
-    try:
-        response = requests.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
-            json=payload,
-            timeout=15
-        )
-        response.raise_for_status()
-        data = response.json()
-        if not data.get("ok"):
-            logging.error("Telegram API error: %s", data)
-            return False
-        return True
-    except requests.RequestException as exc:
-        logging.error("Telegram error: %s", exc)
-        return False
-
+def bale_call(method, data=None):
+    url = f"{BALE_URL}{BALE_TOKEN}/{method}"
+    response = requests.post(url, json=data or {}, timeout=35)
+    response.raise_for_status()
+    return response.json()
 
 def send_message(chat_id, text):
-    telegram("sendMessage", {"chat_id": chat_id, "text": text})
+    return bale_call("sendMessage", {
+        "chat_id": chat_id,
+        "text": text
+    })
 
-
-def get_market_prices():
+def get_price(currency="btc", market="usdt"):
     response = requests.get(
         f"{NOBITEX_URL}/market/stats",
         params={
-            "srcCurrency": "btc,eth,usdt",
-            "dstCurrency": "rls"
+            "srcCurrency": currency.lower(),
+            "dstCurrency": market.lower()
         },
-        timeout=15
+        timeout=20
     )
     response.raise_for_status()
     data = response.json()
 
-    if data.get("status") != "ok":
-        raise ValueError("Nobitex returned an error")
+    key = f"{currency.lower()}-{market.lower()}"
+    stats = data.get("stats", {}).get(key)
 
-    stats = data.get("stats", {})
-    result = {}
+    if not stats:
+        return None
 
-    for symbol, name in [
-        ("btc-rls", "Bitcoin"),
-        ("eth-rls", "Ethereum"),
-        ("usdt-rls", "Tether")
-    ]:
-        item = stats.get(symbol)
-        if item and item.get("latest"):
-            rial = float(item["latest"])
-            result[name] = {
-                "rial": rial,
-                "toman": rial / 10
-            }
-
-    return result
-
+    return stats
 
 def handle_message(message):
-    chat_id = (message.get("chat") or {}).get("id")
-    text = (message.get("text") or "").strip()
+    chat_id = message["chat"]["id"]
+    text = message.get("text", "").strip().lower()
 
-    if not chat_id or not text:
-        return
-
-    command = text.split()[0].split("@")[0].lower()
-
-    if command in ("/start", "/help"):
+    if text in ["/start", "شروع"]:
         send_message(
             chat_id,
-            "ربات Nobitex AI Trader روشن است.\n\n"
-            "دستورها:\n"
-            "/status - وضعیت ربات\n"
-            "/markets - قیمت ارزها\n"
-            "/signals - وضعیت سیگنال‌ها\n"
-            "/risk - قوانین ایمنی\n"
-            "/settings - تنظیمات\n"
-            "/balance - وضعیت موجودی\n"
-            "/stop - توقف"
+            "سلام! به ربات هوشمند نوبیتکس خوش آمدی.\n\n"
+            "دستورات:\n"
+            "/price btc - قیمت بیت کوین\n"
+            "/price eth - قیمت اتریوم\n"
+            "/price dexe - قیمت دکسی\n"
+            "/help - راهنما"
         )
 
-    elif command == "/status":
+    elif text in ["/help", "راهنما"]:
         send_message(
             chat_id,
-            "وضعیت پنل: روشن\n"
-            "اتصال قیمت نوبیتکس: آماده آزمایش\n"
-            "معاملات واقعی: خاموش"
+            "برای مشاهده قیمت بنویس:\n"
+            "/price btc\n"
+            "/price eth\n"
+            "/price dexe\n\n"
+            "اطلاعات از بازار نوبیتکس دریافت می‌شود."
         )
 
-    elif command == "/markets":
-        try:
-            prices = get_market_prices()
-            if not prices:
-                send_message(chat_id, "قیمت‌ها دریافت نشدند.")
-                return
+    elif text.startswith("/price"):
+        parts = text.split()
+        currency = parts[1] if len(parts) > 1 else "btc"
 
-            lines = ["قیمت‌های نوبیتکس:\n"]
-            for name, price in prices.items():
-                lines.append(
-                    f"{name}\n"
-                    f"ریال: {price['rial']:,.0f}\n"
-                    f"تومان: {price['toman']:,.0f}\n"
-                )
-            send_message(chat_id, "\n".join(lines))
+        stats = get_price(currency, "usdt")
 
-        except (requests.RequestException, ValueError, KeyError) as exc:
-            logging.error("Market error: %s", exc)
-            send_message(
-                chat_id,
-                "دریافت قیمت ناموفق بود. بعداً دوباره امتحان کن."
-            )
+        if not stats:
+            send_message(chat_id, "این بازار پیدا نشد.")
+            return
 
-    elif command == "/signals":
+        price = stats.get("latest", "نامشخص")
+        change = stats.get("dayChange", "نامشخص")
+        high = stats.get("dayHigh", "نامشخص")
+        low = stats.get("dayLow", "نامشخص")
+
         send_message(
             chat_id,
-            "سیگنال هوشمند هنوز فعال نشده است.\n"
-            "ابتدا باید داده‌ها آزمایش شوند."
-        )
-
-    elif command == "/risk":
-        send_message(
-            chat_id,
-            "قوانین ایمنی:\n"
-            "معاملات واقعی خاموش هستند.\n"
-            "هیچ سفارش خرید یا فروشی ثبت نمی‌شود."
-        )
-
-    elif command == "/settings":
-        send_message(
-            chat_id,
-            "تنظیمات ربات:\n"
-            "حالت فعلی: فقط نمایش اطلاعات\n"
-            "معاملات واقعی: خاموش\n"
-            "تغییر تنظیمات معامله فعلاً غیرفعال است."
-        )
-
-    elif command == "/balance":
-        send_message(
-            chat_id,
-            "برای نمایش موجودی، اتصال امن API فقط‌خواندنی نوبیتکس لازم است.\n"
-            "فعلاً اطلاعات حساب دریافت نمی‌شود."
-        )
-
-    elif command == "/stop":
-        send_message(
-            chat_id,
-            "توقف تأیید شد.\n"
-            "معاملات واقعی خاموش هستند و هیچ سفارشی ثبت نمی‌شود."
+            f"📊 بازار {currency.upper()}/USDT\n\n"
+            f"💰 آخرین قیمت: {price}\n"
+            f"📈 تغییر روزانه: {change}%\n"
+            f"🔺 بالاترین: {high}\n"
+            f"🔻 پایین‌ترین: {low}\n\n"
+            "منبع: نوبیتکس"
         )
 
     else:
-        send_message(chat_id, "برای راهنما /start را بفرست.")
+        send_message(
+            chat_id,
+            "دستور نامعتبر است.\nبرای راهنما /help را بفرست."
+        )
 
+def polling():
+    global offset
 
-@app.get("/")
-def health():
+    while True:
+        try:
+            if not BALE_TOKEN:
+                logging.error("BALE_BOT_TOKEN is missing")
+                time.sleep(10)
+                continue
+
+            data = bale_call("getUpdates", {
+                "offset": offset,
+                "timeout": 25
+            })
+
+            if not data.get("ok"):
+                logging.error("Bale API error: %s", data)
+                time.sleep(5)
+                continue
+
+            for update in data.get("result", []):
+                offset = update["update_id"] + 1
+                message = update.get("message")
+
+                if message and message.get("text"):
+                    try:
+                        handle_message(message)
+                    except Exception:
+                        logging.exception("Message handling failed")
+
+        except Exception:
+            logging.exception("Bale polling error")
+            time.sleep(5)
+
+@app.route("/")
+def home():
     return jsonify({
         "ok": True,
-        "service": "Nobitex Telegram Bot",
+        "service": "Nobitex Bale Bot",
         "mode": "read_only"
     })
 
-
-@app.post("/telegram/<path_secret>")
-def webhook(path_secret):
-    if not WEBHOOK_SECRET or path_secret != WEBHOOK_SECRET:
-        abort(404)
-
-    if request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token", ""
-    ) != WEBHOOK_SECRET:
-        abort(403)
-
-    update = request.get_json(silent=True) or {}
-    message = update.get("message") or {}
-    handle_message(message)
-
+@app.route("/health")
+def health():
     return jsonify({"ok": True})
 
+if BALE_TOKEN:
+    thread = threading.Thread(target=polling, daemon=True)
+    thread.start()
 
-@app.get("/setup-webhook")
-def setup_webhook():
-    if not WEBHOOK_SECRET:
-        abort(404)
-
-    if request.args.get("key", "") != WEBHOOK_SECRET:
-        abort(404)
-
-    if not BOT_TOKEN or not BASE_URL:
-        return jsonify({
-            "ok": False,
-            "error": "Missing environment variables"
-        }), 400
-
-    webhook_url = f"{BASE_URL}/telegram/{WEBHOOK_SECRET}"
-
-    try:
-        response = requests.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/setWebhook",
-            json={
-                "url": webhook_url,
-                "secret_token": WEBHOOK_SECRET,
-                "allowed_updates": ["message"]
-            },
-            timeout=20
-        )
-        data = response.json()
-        return jsonify(data), (200 if data.get("ok") else 502)
-
-    except requests.RequestException as exc:
-        logging.error("Webhook setup error: %s", exc)
-        return jsonify({
-            "ok": False,
-            "error": "Telegram connection failed"
-        }), 502
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=8000)
